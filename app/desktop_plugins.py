@@ -523,7 +523,11 @@ class DesktopPlugins(QObject):
             target=args.get('session',{})
             if not isinstance(target,dict) or target.get('token')!=self._session.get('token'):return
         if kind=='page.open':
-            if 'session.write' in perms:self.openPage(identifier)
+            # A plugin opening its own page (change review does so after every turn) must not
+            # replace a side question the user has open: Claude Code keeps a /btw answer until
+            # the user dismisses it. The page stays one click away on the plugin button.
+            side=getattr(self.b,'_side_chat',None)
+            if 'session.write' in perms and getattr(side,'viewing',None) is None:self.openPage(identifier)
             return
         if kind=='session.draft':
             if 'session.write' not in perms:return

@@ -206,5 +206,18 @@ class SideChatTests(unittest.TestCase):
         self.assertFalse(self.side.ask_from_main("/btw hi"))
 
 
+    def test_plugin_cannot_replace_an_open_side_pane(self):
+        from app.desktop_plugins import DesktopPlugins
+        plugins = SimpleNamespace(b=self.host, entries={"change-review": {"permissions": ["session.write"]}},
+                                  application=lambda identifier: False, openPage=Mock())
+        self.host._side_chat = self.side
+        event = {"event": "page.open", "arguments": {}}
+        self.side.open()
+        DesktopPlugins.host_event(plugins, "change-review", event)
+        plugins.openPage.assert_not_called()
+        self.side.closeView()
+        DesktopPlugins.host_event(plugins, "change-review", event)
+        plugins.openPage.assert_called_once_with("change-review")
+
 if __name__ == "__main__":
     unittest.main()
