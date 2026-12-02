@@ -321,6 +321,7 @@ def main():
             'command-output.mjs', 'recent-images.mjs', 'auxiliary-vision.mjs',
             'generation.mjs', 'http-retry-boundary.mjs', 'system-prompt.mjs',
             'side-chat.mjs', 'windows-sandbox-mcp.mjs',
+            'powershell-script.mjs',
         ):
             if (resources / 'runtime' / name).read_bytes() != (runtime / name).read_bytes():
                 raise RuntimeError('Bundled runtime module differs: ' + name)

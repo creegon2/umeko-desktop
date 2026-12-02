@@ -35,6 +35,7 @@ runtime_files = (
     'system-prompt.mjs',
     'side-chat.mjs',
     'windows-sandbox-mcp.mjs',
+    'powershell-script.mjs',
     'process-guard.mjs',
     'tool-permissions.mjs',
     'apply-patch.mjs',
