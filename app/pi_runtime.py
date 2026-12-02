@@ -344,6 +344,7 @@ def patch_powershell_text_files(release: Path, bridge_source: Path):
     elif matches != 1:
         raise RuntimeError('PowerShell 的文件编码声明出现多次')
     if text != original:
+        path.write_text(text, encoding='utf-8')
 
 
 def patch_powershell_script_transport(release: Path):
