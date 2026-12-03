@@ -157,6 +157,10 @@ test('ordinary Windows Bash honors Git for Windows while sandbox Bash prepares i
   assert.match(hints, /Never read and redirect the same file/);
   assert.match(hints, /ConvertTo-Json defaults to depth 2/);
   assert.match(hints, /PowerShell 5\.1 pass JSON to native programs via a file or use --%/);
+  assert.equal(hints.match(/native stdin/gi)?.length, 1);
+  assert.match(hints, /Native stdin uses UTF-8 when available/);
+  assert.match(hints, /On PowerShell 5\.1, >> and Out-File -Append default to UTF-8 even for existing files/);
+  assert.match(hints, /Use Add-Content -LiteralPath to append while keeping the file's encoding/);
   assert.equal(windowsShellHints('bash', { platform: 'linux' }), '');
 });
 
