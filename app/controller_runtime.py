@@ -662,13 +662,14 @@ class PiControllerMixin:
             self.store.save()
             return
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
+            was_protected = kind == "subagents" and record.process is not None and self._pool.protected(record)
             self._subagents.handle(record, event)
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
             if archived and record is not self._view and not self._pool.protected(record):
                 self._pool._clear_body(record)
             elif record.stale and not self._pool.protected(record):
                 self._pool.retire(record)
-            self._pool.trim()
+            self._pool.schedule_trim(newly_idle=was_protected and record.process is not None and not self._pool.protected(record))
             return
         if kind == 'umeko_request':
             if record.cowork and not self._cowork.allows_desktop_control(record):

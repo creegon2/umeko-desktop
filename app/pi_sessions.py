@@ -158,6 +158,9 @@ class PiSessionPool(QObject):
         self.current = None
         self.retiring = set()
         self.closing = False
+        self._trim_timer = QTimer(self)
+        self._trim_timer.setSingleShot(True)
+        self._trim_timer.timeout.connect(self._trim_pending)
         self.catalog_requests = {}
         self.subagent_admission = SubagentAdmission(self._send_admission)
         self._admission_broken = set()
@@ -418,12 +421,25 @@ class PiSessionPool(QObject):
         record.tail_characters = 0
         record.projection_dirty_from = None
 
+    def _idle_records(self):
+        return [record for record in self.records.values()
+                if self._has_resources(record) and not self.protected(record)]
+
+    def schedule_trim(self, *, newly_idle=False):
+        if self.closing:
+            return
+        if newly_idle and len(self._idle_records()) > max(0, self.limit):
+            self.trim()
+        elif not self._trim_timer.isActive():
+            self._trim_timer.start(0)
+
+    def _trim_pending(self):
+        self.trim()
+
     def trim(self):
-        def idle():
-            return [record for record in self.records.values()
-                    if self._has_resources(record) and not self.protected(record)]
-        while len(idle()) > max(0, self.limit):
-            oldest = next((record for record in idle() if record is not self.current), None)
+        self._trim_timer.stop()
+        while len(self._idle_records()) > max(0, self.limit):
+            oldest = next((record for record in self._idle_records() if record is not self.current), None)
             if not oldest:
                 break  # The current session is retained even when capacity is zero.
             self._evict(oldest)
@@ -456,6 +472,7 @@ class PiSessionPool(QObject):
         if self.closing:
             return
         self.closing = True
+        self._trim_timer.stop()
         self.subagent_admission.close()
         for record in self.records.values():
             self._cancel_catalogs(record)
