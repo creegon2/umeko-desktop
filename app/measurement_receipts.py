@@ -20,9 +20,9 @@ def allocation_location(frame):
     return parts[-1] if parts else '<unknown>', frame.lineno
 
 
-def allocation_lines():
+def allocation_lines(snapshot):
     current = {}
-    for stat in tracemalloc.take_snapshot().statistics('lineno'):
+    for stat in snapshot.statistics('lineno'):
         key = allocation_location(stat.traceback[0])
         count, size = current.get(key, (0, 0))
         current[key] = (count + stat.count, size + stat.size)
@@ -99,10 +99,14 @@ def start_measurements(app, engine, controller, directory):
         started = time.perf_counter_ns()
         traced = tracemalloc.get_traced_memory()
         trace_overhead = tracemalloc.get_tracemalloc_memory()
-        lines, deltas = [], []
+        lines, deltas, stacks = [], [], []
         if tracemalloc.is_tracing():
-            now = allocation_lines()
+            snapshot = tracemalloc.take_snapshot()
+            now = allocation_lines(snapshot)
             lines = [(key, *value) for key, value in sorted(now.items(), key=lambda row: -row[1][1])[:50]]
+            if tracemalloc.get_traceback_limit() > 1:
+                stacks = [([allocation_location(frame) for frame in stat.traceback], stat.count, stat.size)
+                          for stat in snapshot.statistics('traceback')[:30]]
             if previous:
                 for key in now.keys() | previous.keys():
                     count, size = now.get(key, (0, 0))
@@ -132,6 +136,7 @@ def start_measurements(app, engine, controller, directory):
             'tracemalloc_overhead_bytes': trace_overhead,
             'top_lines': lines,
             'top_diffs': deltas,
+            'top_tracebacks': stacks,
             **python_types(),
             'qobjects_by_class_after_collection': dict(counts),
             'pool_body_limit_bytes': pool.body_limit,

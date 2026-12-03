@@ -42,8 +42,25 @@ if "--umeko-plugin-worker" in sys.argv:
 
 if __name__ == '__main__' and (measurement_dir := os.environ.pop('UMEKO_DIAG_MEASUREMENTS', '')):
     os.makedirs(measurement_dir, exist_ok=True)
-    with open(os.path.join(measurement_dir, 'allocator-stderr.log'), 'ab', buffering=0) as target:
+    measurement_stderr = os.path.join(measurement_dir, 'allocator-stderr.log')
+    with open(measurement_stderr, 'ab', buffering=0) as target:
         os.dup2(target.fileno(), 2)
+    if sys.platform == 'win32':
+        import ctypes
+
+        ucrt = ctypes.CDLL('ucrtbase.dll')
+        stderr_file = ucrt.__acrt_iob_func
+        stderr_file.argtypes = (ctypes.c_uint,)
+        stderr_file.restype = ctypes.c_void_p
+        reopen = ucrt._wfreopen
+        reopen.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_void_p)
+        reopen.restype = ctypes.c_void_p
+        # Windowed launchers can have an unbound C stderr even after fd 2 changes.
+        c_stderr = reopen(measurement_stderr, 'ab', stderr_file(2))
+        if c_stderr:
+            set_buffering = ucrt.setvbuf
+            set_buffering.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t)
+            set_buffering(c_stderr, None, 4, 0)  # _IONBF in UCRT
     os.environ['QT_FORCE_STDERR_LOGGING'] = '1'
     os.environ['QT_LOGGING_RULES'] = 'qt.qml.gc.statistics=true;qt.qml.gc.allocatorStats=true'
 
