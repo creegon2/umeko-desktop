@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import os
+if __name__ == '__main__' and (trace_depth := os.environ.pop('UMEKO_DIAG_TRACEMALLOC', '')):
+    import tracemalloc
+    tracemalloc.start(int(trace_depth))
+
 import sys
 from pathlib import Path
 
@@ -35,6 +39,13 @@ if "--umeko-plugin-worker" in sys.argv:
     _plugin_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     runpy.run_path(str(_plugin_root / "plugin-runtime/worker.py"), run_name="__main__")
     sys.exit(0)
+
+if __name__ == '__main__' and (measurement_dir := os.environ.pop('UMEKO_DIAG_MEASUREMENTS', '')):
+    os.makedirs(measurement_dir, exist_ok=True)
+    with open(os.path.join(measurement_dir, 'allocator-stderr.log'), 'ab', buffering=0) as target:
+        os.dup2(target.fileno(), 2)
+    os.environ['QT_FORCE_STDERR_LOGGING'] = '1'
+    os.environ['QT_LOGGING_RULES'] = 'qt.qml.gc.statistics=true;qt.qml.gc.allocatorStats=true'
 
 from app.platform_support import configure_input_method, configure_qml_gc
 
@@ -236,6 +247,9 @@ if __name__ == "__main__":
         except OSError as error:
             diagnostic(f"Terminal host unavailable: {error}")
     diagnostic("QML_READY")
+    if measurement_dir and isinstance(controller, Controller):
+        from app.measurement_receipts import start_measurements
+        start_measurements(app, engine, controller, Path(measurement_dir))
     preview_url=os.environ.get('UMEKO_WEB_PREVIEW_URL') if '--demo' in sys.argv else ''
     if preview_url: QTimer.singleShot(800, lambda: controller.webRequested.emit(preview_url,'Preview'))
     if remote_smoke:
