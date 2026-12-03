@@ -1,5 +1,6 @@
 """Collect opt-in allocation counts and sizes without recording application data."""
 from collections import Counter
+import gc
 import json
 from pathlib import Path
 import re
@@ -30,6 +31,8 @@ def allocation_lines():
 
 def sessions(controller):
     pool = controller._pool
+    projections = controller._subagents._projection_cache
+    session_meta = controller.store.data['sessionMeta']
     rows = []
     for index, record in enumerate(pool.records.values(), start=1):
         current = record is pool.current
@@ -43,12 +46,32 @@ def sessions(controller):
             'body_bytes_at_sample': memory_weight((record.messages, record.history, record.tree, record.resources)),
             'messages': len(record.messages),
             'messages_bytes': memory_weight(record.messages),
+            'history_bytes': memory_weight(record.history),
+            'tree_bytes': memory_weight(record.tree),
+            'resources_bytes': memory_weight(record.resources),
             'subagents': len(record.subagents),
             'subagent_rows_bytes': memory_weight(record.subagents),
+            'subagent_projection_bytes': memory_weight(projections[record.key]) if record.key in projections else 0,
+            'session_meta_bytes': memory_weight(session_meta[record.id]) if record.id in session_meta else 0,
             'render_cache_bytes': memory_weight(controller._chat_model._prepared) if record is controller._view else None,
             'render_model_bytes': controller._chat_model.retainedBytes() if record is controller._view else None,
         })
     return rows
+
+
+def python_types():
+    counts, sizes = Counter(), Counter()
+    builtin_containers = (dict, list, tuple, set, frozenset)
+    for value in gc.get_objects():
+        cls = type(value)
+        name = f'{cls.__module__}.{cls.__qualname__}'
+        counts[name] += 1
+        if cls in builtin_containers:
+            sizes[name] += sys.getsizeof(value)
+    return {
+        'gc_tracked_object_counts_by_type': dict(counts.most_common(50)),
+        'builtin_container_shallow_bytes': dict(sizes),
+    }
 
 
 def start_measurements(app, engine, controller, directory):
@@ -109,6 +132,7 @@ def start_measurements(app, engine, controller, directory):
             'tracemalloc_overhead_bytes': trace_overhead,
             'top_lines': lines,
             'top_diffs': deltas,
+            **python_types(),
             'qobjects_by_class_after_collection': dict(counts),
             'pool_body_limit_bytes': pool.body_limit,
             'pool_trim_calls_since_ready': trim_calls,
