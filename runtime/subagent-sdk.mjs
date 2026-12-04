@@ -1,6 +1,8 @@
 // Only the community package loader resolves this facade. Keep its native
 // session lifecycle and retry implementation, with Umeko's in-memory policy.
 export * from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
+import { appendFileSync } from "node:fs";
+import { ModelRuntime as NativeModelRuntime } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { SettingsManager as NativeSettingsManager, resizeImage } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { createAgentSession as nativeCreateAgentSession } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { DefaultResourceLoader as NativeResourceLoader } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
@@ -13,6 +15,41 @@ import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools 
 import { CHATBOX_TOOL, chatboxExtension } from "./chatbox.mjs";
 
 const permissionHost = () => globalThis[Symbol.for("umeko:tool-permission-host")];
+
+const timingFile = process.env.UMEKO_CHILD_RUNTIME_TIMINGS;
+const runtimeTimings = new WeakMap();
+const settingsTimings = new WeakMap();
+const loaderTimings = new WeakMap();
+const timingRows = [];
+const timestamp = () => performance.timeOrigin + performance.now();
+const sampleMemory = event => {
+  const { heapUsed, heapTotal, rss } = process.memoryUsage();
+  const { user, system } = process.cpuUsage();
+  return { event, at: timestamp(), pid: process.pid, heapUsed, heapTotal, rss, user, system };
+};
+if (timingFile) {
+  setInterval(() => {
+    timingRows.push(sampleMemory("heap"));
+    if (timingRows.length >= 10) {
+      appendFileSync(timingFile, timingRows.splice(0).map(row => JSON.stringify(row)).join("\n") + "\n");
+    }
+  }, 40).unref();
+  process.once("exit", () => {
+    if (timingRows.length) appendFileSync(timingFile, timingRows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  });
+}
+
+export class ModelRuntime extends NativeModelRuntime {
+  static async create(...args) {
+    if (!timingFile) return NativeModelRuntime.create(...args);
+    const before = sampleMemory("beforeRuntime");
+    const start = performance.now();
+    const runtime = await NativeModelRuntime.create(...args);
+    const end = performance.now();
+    runtimeTimings.set(runtime, { before, start, end });
+    return runtime;
+  }
+}
 
 export class DefaultResourceLoader extends NativeResourceLoader {
   constructor(options = {}) {
@@ -40,6 +77,13 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     } : {}) });
     this.coworkProfile = profile;
   }
+  async reload(...args) {
+    if (!timingFile) return super.reload(...args);
+    const start = performance.now();
+    const value = await super.reload(...args);
+    loaderTimings.set(this, performance.now() - start);
+    return value;
+  }
   getAppendSystemPrompt() {
     const append = super.getAppendSystemPrompt();
     return this.getSystemPrompt()?.includes(SUBAGENT_COMPLETION_HINT) || append.some(text=>text.includes(SUBAGENT_COMPLETION_HINT))
@@ -51,6 +95,15 @@ export class DefaultResourceLoader extends NativeResourceLoader {
 // Jiti and ESM can load separate module instances; the process-local symbol is
 // the narrow handoff between its SDK facade and the desktop extension.
 export async function createAgentSession(options) {
+  const replayEnd = performance.now();
+  const setup = runtimeTimings.get(options?.modelRuntime);
+  if (setup) {
+    timingRows.push({ ...sampleMemory("childSetup"), before: setup.before,
+      modelRuntimeMs: setup.end - setup.start,
+      modelRuntimeAndReplayMs: replayEnd - setup.start,
+      settingsMs: settingsTimings.get(options.settingsManager),
+      loaderReloadMs: loaderTimings.get(options.resourceLoader) });
+  }
   const profile = options?.resourceLoader?.coworkProfile;
   const visibility = globalThis[Symbol.for("umeko:tool-visibility-host")];
   const retries = globalThis[Symbol.for("umeko:stream-retry-policy")]?.getMaxRetries?.(options?.model?.id);
@@ -82,6 +135,7 @@ export async function createAgentSession(options) {
 
 export class SettingsManager extends NativeSettingsManager {
   static create(...args) {
+    const timingStart = performance.now();
     const settings = NativeSettingsManager.create(...args);
     const applyRetry = () => {
       const retry = settings.getSettings().retry;
@@ -95,6 +149,7 @@ export class SettingsManager extends NativeSettingsManager {
     // its session. Reapply only this instance's policy after that native read.
     const reload = settings.reload.bind(settings);
     settings.reload = async (...options) => { await reload(...options); applyRetry(); };
+    if (timingFile) settingsTimings.set(settings, performance.now() - timingStart);
     return settings;
   }
 }
