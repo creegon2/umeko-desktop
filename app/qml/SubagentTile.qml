@@ -2,6 +2,7 @@ import QtQuick
 
 Rectangle {
     id: root
+    Component.onCompleted: backend.subagents.recordDelegate("tile")
     property var agent: ({})
     property bool showStatus: false
     readonly property string statusLabel: I18n.t(({running: "运行中", queued: "排队中", completed: "已完成", error: "失败", stopped: "已停止", aborted: "已停止"})[agent.status] || "")

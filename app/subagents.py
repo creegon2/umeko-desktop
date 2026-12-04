@@ -8,6 +8,8 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
+from time import perf_counter_ns
+from . import subagent_measurement as probes
 
 from .chat_model import ChatModel
 from .conversation_state import ConversationState
@@ -108,6 +110,7 @@ class Subagents(QObject):
         if self._published_selection != selection:
             self._published_selection = selection
             self.selectedChanged.emit()
+        probes.mark('changed:' + self._measurement_source)
         self.changed.emit()
 
     def _characters_changed(self):
@@ -116,6 +119,7 @@ class Subagents(QObject):
             self._character_names = names
             self._projection_cache.clear()
             self._roster_needs_sync = True
+        self._measurement_source = 'characters'
         self._notify_changed()
 
     def _update_roster(self):
@@ -167,14 +171,17 @@ class Subagents(QObject):
 
     @Property("QVariantList", notify=changed)
     def agents(self):
+        probes.mark('agents')
         return list(self._projection(self.controller._view).values())
 
     @Property("QVariantList", notify=changed)
     def activeAgents(self):
+        probes.mark('activeAgents')
         return [row for row in self.agents if row["active"]]
 
     @Property(int, notify=activeCountChanged)
     def activeCount(self):
+        probes.mark('activeCount')
         return self._active_roster.rowCount()
 
     @Property(QObject, constant=True)
@@ -285,6 +292,7 @@ class Subagents(QObject):
                 self._roster_needs_sync = True
             elif old != current:
                 self._roster_dirty.add(row["id"])
+            self._measurement_source = 'merge'
             self._notify_changed(immediate=signature_changed)
 
     def sync(self, record):
@@ -300,7 +308,12 @@ class Subagents(QObject):
         self._roster_needs_sync = True
         self.closeView()
         self.sync(self.controller._view)
+        self._measurement_source = 'view'
         self._notify_changed(immediate=True)
+
+    @Slot(str)
+    def recordDelegate(self, component):
+        probes.mark('delegate:' + component)
 
     @Slot(str)
     def open(self, agent_id):
@@ -314,6 +327,7 @@ class Subagents(QObject):
         self.presentation.switch_to(record.key + "/" + agent_id)
         self.model = self.presentation.model
         self.error, self.loading, self.truncated = "", True, False
+        self._measurement_source = 'open'
         self._notify_changed(immediate=True)
         self.queueChanged.emit()
         self.contextChanged.emit()
@@ -353,6 +367,7 @@ class Subagents(QObject):
         self.model.update([])
         self.loading = False
         self.error = ""
+        self._measurement_source = 'close'
         self._notify_changed(immediate=True)
         self.contextChanged.emit()
 
@@ -370,6 +385,7 @@ class Subagents(QObject):
             if value['key'][0] in keys: self._pending.pop(identifier)
         # At most three detached child previews; drop plaintext on deletion.
         self._history_cache.clear()
+        self._measurement_source = 'forget'
         self._notify_changed(immediate=True)
         self.queueChanged.emit()
 

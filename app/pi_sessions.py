@@ -13,6 +13,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from time import perf_counter_ns
+from . import subagent_measurement as probes
 from .npm_config import npm_overrides
 from .subagent_admission import SubagentAdmission
 
@@ -439,13 +441,17 @@ class PiSessionPool(QObject):
         self.trim()
 
     def trim(self):
-        self._trim_timer.stop()
-        while len(self._idle_records()) > max(0, self.limit):
-            oldest = next((record for record in self._idle_records() if record is not self.current), None)
-            if not oldest:
-                break  # The current session is retained even when capacity is zero.
-            self._evict(oldest)
-        self.trim_bodies()
+        probe_start = perf_counter_ns()
+        try:
+            self._trim_timer.stop()
+            while len(self._idle_records()) > max(0, self.limit):
+                oldest = next((record for record in self._idle_records() if record is not self.current), None)
+                if not oldest:
+                    break  # The current session is retained even when capacity is zero.
+                self._evict(oldest)
+            self.trim_bodies()
+        finally:
+            probes.elapsed('trim', probe_start)
 
     def trim_bodies(self):
         from .transcript_index import memory_weight

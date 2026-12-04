@@ -11,6 +11,8 @@ import time
 import uuid
 from pathlib import Path
 from PySide6.QtCore import QProcess, QTimer
+from time import perf_counter_ns
+from . import subagent_measurement as probes
 
 from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
@@ -679,14 +681,18 @@ class PiControllerMixin:
             return
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
             was_protected = kind == "subagents" and record.process is not None and self._pool.protected(record)
-            self._subagents.handle(record, event)
-            archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
-            if archived and record is not self._view and not self._pool.protected(record):
-                self._pool._clear_body(record)
-            elif record.stale and not self._pool.protected(record):
-                self._pool.retire(record)
-            self._pool.schedule_trim(newly_idle=was_protected and record.process is not None and not self._pool.protected(record))
-            return
+            probe_start = perf_counter_ns()
+            try:
+                self._subagents.handle(record, event)
+                archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
+                if archived and record is not self._view and not self._pool.protected(record):
+                    self._pool._clear_body(record)
+                elif record.stale and not self._pool.protected(record):
+                    self._pool.retire(record)
+                self._pool.schedule_trim(newly_idle=was_protected and record.process is not None and not self._pool.protected(record))
+                return
+            finally:
+                probes.elapsed('handler', probe_start)
         if kind == 'umeko_request':
             if record.cowork and not self._cowork.allows_desktop_control(record):
                 self._write_pi({"type": "umeko_response", "id": event.get("id"),
@@ -865,16 +871,25 @@ class PiControllerMixin:
                     record.messages[-1]["thinking"] = event["thinking"]
                 transcript = True
         elif kind == "tool":
-            record.pet_activity = 'working'
-            if record.preparing_tools:
-                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
-            if isinstance(event.get("subagent"), dict):
-                self._subagents.merge(record, event["subagent"])
-                previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
-                # Live progress belongs to the independent side pane. Keep the
-                # main transcript card stable until its state changes.
-                if previous and previous.get("state") == event["state"]:
-                    return
+            probe_start = perf_counter_ns()
+            try:
+                record.pet_activity = 'working'
+                if record.preparing_tools:
+                    record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
+                if isinstance(event.get("subagent"), dict):
+                    self._subagents.merge(record, event["subagent"])
+                    probe_start = perf_counter_ns()
+                    try:
+                        previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
+                    finally:
+                        probes.elapsed('history_scan', probe_start)
+                    # Live progress belongs to the independent side pane. Keep the
+                    # main transcript card stable until its state changes.
+                    if previous and previous.get("state") == event["state"]:
+                        return
+            finally:
+                probes.elapsed('tool_progress_branch', probe_start)
+
             record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
             found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)
             tool = found[1] if found else None
