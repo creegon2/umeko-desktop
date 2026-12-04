@@ -3,6 +3,8 @@ import QtQuick.Window
 
 Column {
     id: root
+    objectName: "subagentCardsProbe"
+    Component.onCompleted: backend.subagents.recordDelegate("cards")
     property var agents: []
     property var selectionController: null
     readonly property bool grouped: agents.length > 4

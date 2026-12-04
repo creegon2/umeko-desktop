@@ -8,6 +8,8 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from time import perf_counter_ns
+from . import subagent_measurement as probes
 
 from .chat_model import ChatModel
 from .conversation_state import ConversationState
@@ -80,6 +82,7 @@ class Subagents(QObject):
 
     def _characters_changed(self):
         self._projection_cache.clear()
+        probes.mark('changed:characters')
         self.changed.emit()
 
     def _rows(self, record):
@@ -112,14 +115,17 @@ class Subagents(QObject):
 
     @Property("QVariantList", notify=changed)
     def agents(self):
+        probes.mark('agents')
         return list(self._projection(self.controller._view).values())
 
     @Property("QVariantList", notify=changed)
     def activeAgents(self):
+        probes.mark('activeAgents')
         return [row for row in self.agents if row["active"]]
 
     @Property(int, notify=changed)
     def activeCount(self):
+        probes.mark('activeCount')
         return len(self.activeAgents)
 
     @Property(QObject, constant=True)
@@ -211,6 +217,7 @@ class Subagents(QObject):
             self.controller.store.data["sessionMeta"].setdefault(record.id, {})["subagents"] = compact
             self._save.start()
         if record is self.controller._view:
+            probes.mark('changed:merge')
             self.changed.emit()
 
     def sync(self, record):
@@ -225,7 +232,12 @@ class Subagents(QObject):
     def _view_changed(self):
         self.closeView()
         self.sync(self.controller._view)
+        probes.mark('changed:view')
         self.changed.emit()
+
+    @Slot(str)
+    def recordDelegate(self, component):
+        probes.mark('delegate:' + component)
 
     @Slot(str)
     def open(self, agent_id):
@@ -239,6 +251,7 @@ class Subagents(QObject):
         self.presentation.switch_to(record.key + "/" + agent_id)
         self.model = self.presentation.model
         self.error, self.loading, self.truncated = "", True, False
+        probes.mark('changed:open')
         self.changed.emit()
         self.queueChanged.emit()
         self.contextChanged.emit()
@@ -278,6 +291,7 @@ class Subagents(QObject):
         self.model.update([])
         self.loading = False
         self.error = ""
+        probes.mark('changed:close')
         self.changed.emit()
         self.contextChanged.emit()
 
@@ -295,6 +309,7 @@ class Subagents(QObject):
             if value['key'][0] in keys: self._pending.pop(identifier)
         # At most three detached child previews; drop plaintext on deletion.
         self._history_cache.clear()
+        probes.mark('changed:forget')
         self.changed.emit()
         self.queueChanged.emit()
 
