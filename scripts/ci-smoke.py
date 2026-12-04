@@ -324,10 +324,9 @@ def main():
         ):
             if (resources / 'runtime' / name).read_bytes() != (runtime / name).read_bytes():
                 raise RuntimeError('Bundled runtime module differs: ' + name)
-        source = (ROOT / 'runtime/powershell-text-files.ps1').read_bytes()
-        for folder in (runtime, resources / 'runtime'):
-            if (folder / 'powershell-text-files.ps1').read_bytes() != source:
-                raise RuntimeError('Bundled PowerShell text settings differ from the source')
+        name = 'powershell-text-files.ps1'
+        if (resources / 'runtime' / name).read_bytes() != (ROOT / 'runtime' / name).read_bytes():
+            raise RuntimeError('Bundled PowerShell text settings differ from the source')
     for folder in (runtime, resources / 'runtime'):
         if (folder / 'read-text.mjs').read_bytes() != (ROOT / 'runtime/read-text.mjs').read_bytes():
             raise RuntimeError('Bundled Pi text reader differs from the source')
