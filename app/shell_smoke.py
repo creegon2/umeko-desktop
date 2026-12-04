@@ -25,6 +25,7 @@ def attach(app, controller, directory, window=None):
     timer = QTimer(app)
     app._shell_smoke_timer = timer
     dsh_smoke = os.environ.get("UMEKO_DSH_SMOKE") == "1"
+    count_ui = os.environ.get("UMEKO_DIAG_COUNT_UI") == "1"
     remote_settings_smoke = os.environ.get("UMEKO_REMOTE_SETTINGS_SMOKE") == "1"
 
     def click(name):
@@ -93,6 +94,12 @@ def attach(app, controller, directory, window=None):
         extra = {}
         if action == "send":
             accepted = controller.send(request["text"])
+        elif action == "count_page" and count_ui and window:
+            page = request.get("page")
+            accepted = page in ("chat", "settings")
+            if accepted:
+                window.setProperty("settingsTab", 0)
+                window.setProperty("page", page)
         elif action == "stop":
             controller.stop()
         elif action == "new":
@@ -148,6 +155,16 @@ def attach(app, controller, directory, window=None):
                   "session": view.id, "messages": view.messages, "evidence": evidence,
                   "piProcesses": [int(record.process.processId()) for record in controller._pool.records.values() if record.process],
                   **extra}
+        if count_ui and window:
+            composer = window.findChild(QObject, "composer")
+            settings = window.findChild(QObject, "settingsPage")
+            result["countUi"] = {
+                "page": window.property("page"), "visible": window.isVisible(),
+                "tab": window.property("settingsTab"), "settingsVisible": bool(settings and settings.property("visible")),
+                "wantsSuggestion": bool(composer and composer.property("wantsSuggestion")),
+                "launchMode": bool(composer and composer.property("launchMode")),
+                "suggestion": controller.composerAssist.suggestion,
+            }
         if dsh_smoke:
             runtime = controller.dshRuntime
             result.update(backend=controller.sessionBackend, acpSession=getattr(view, "acp_session_id", ""),

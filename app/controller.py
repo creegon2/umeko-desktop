@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from . import _diag_count
 import base64
 import hashlib
 import json
@@ -97,21 +98,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     auxiliaryVisionSettingsChanged = Signal()
 
     @Property('QVariantList', constant=True)
+    @_diag_count.getter('imageProviderPresets')
     def imageProviderPresets(self):
-        return copy.deepcopy([*IMAGE_PROVIDER_PRESETS, CUSTOM_IMAGE_PROVIDER])
+        return _diag_count.deepcopy([*IMAGE_PROVIDER_PRESETS, CUSTOM_IMAGE_PROVIDER])
 
     @Property('QVariantList', notify=changed)
+    @_diag_count.getter('imageProviders')
     def imageProviders(self):
         return self._image_provider_rows()
 
     @Property('QVariantList', notify=changed)
+    @_diag_count.getter('multimodalProviders')
     def multimodalProviders(self):
         return self._multimodal_provider_rows()
 
     @Property('QVariantMap', notify=changed)
+    @_diag_count.getter('multimodalPreferences')
     def multimodalPreferences(self):
         from .multimodal_settings import speech_options
-        settings = copy.deepcopy(self.store.data['multimodal'])
+        settings = _diag_count.deepcopy(self.store.data['multimodal'])
         speech = settings['speech']
         provider = self.gateway.provider(speech['providerId']) if speech['providerId'] else None
         if provider:
@@ -119,6 +124,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return settings
 
     @Property('QVariantList', notify=changed)
+    @_diag_count.getter('transcriptionCorrectionModels')
     def transcriptionCorrectionModels(self):
         return [{'providerId': row['providerID'], 'model': row['id'],
                  'label': row['owned_by'] + ' / ' + row['id']} for row in self.gateway.models()]
@@ -128,6 +134,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._voice_input
 
     @Property('QVariantMap', notify=desktopSettingsChanged)
+    @_diag_count.getter('desktopSettings')
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
 
@@ -157,6 +164,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._cowork
 
     @Property('QVariantMap', notify=auxiliaryVisionSettingsChanged)
+    @_diag_count.getter('auxiliaryVisionSettings')
     def auxiliaryVisionSettings(self):
         return dict(self.store.data['auxiliaryVision'])
 
@@ -169,10 +177,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._characterPacks(True)
 
     @Property('QVariantMap', notify=changed)
+    @_diag_count.getter('characterStyle')
     def characterStyle(self):
         return self._characterStyle()
 
     @Property('QStringList', notify=changed)
+    @_diag_count.getter('characterNames')
     def characterNames(self):
         return self._characterNames()
 
@@ -238,10 +248,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._view.network_retry
 
     @Property('QVariantList', notify=changed)
+    @_diag_count.getter('auxiliaryVisionModels')
     def auxiliaryVisionModels(self):
         return self._auxiliaryVisionModels()
 
     @Property('QVariantList', notify=changed)
+    @_diag_count.getter('pluginSessionProfiles')
     def pluginSessionProfiles(self):
         from .plugin_sessions import profile_rows
         return profile_rows(self)
@@ -344,6 +356,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.adapter = load_adapter(self.store.directory)
         self._provider_plugins = ProviderPlugins(self)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
+        _diag_count.observe(self)
         self.gateway.diagnostics.changed.connect(self.changed.emit)
         self.private_token = secrets.token_urlsafe(40)
         self.private_server = LocalServer(self.gateway, 0, self.private_token, private=True)
@@ -790,6 +803,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                    for record in self._pool.records.values())
 
     @Property("QVariantList", notify=changed)
+    @_diag_count.getter('requestHeaders')
     def requestHeaders(self):
         from .request_headers import validate
         try:
@@ -798,10 +812,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return validate([])
 
     @Property("QVariantMap", notify=changed)
+    @_diag_count.getter('config')
     def config(self):
         # Per-session metadata belongs to the backend. Copying and converting
         # it for every QML binding makes settings clicks scale with all history.
-        data = copy.deepcopy({key: value for key, value in self.store.data.items()
+        data = _diag_count.deepcopy({key: value for key, value in self.store.data.items()
                               if key != 'sessionMeta'})
         if self._view.cowork:
             data["workspace"] = self._view.workspace
@@ -825,8 +840,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return provider
 
     @Property("QVariantList", notify=changed)
+    @_diag_count.getter('apiProviderSettings')
     def apiProviderSettings(self):
-        return [self._public_provider_settings(copy.deepcopy(provider)) for provider in self.store.data["providers"]
+        return [self._public_provider_settings(_diag_count.deepcopy(provider)) for provider in self.store.data["providers"]
                 if provider["api"] in ("openai", "anthropic")]
 
     @Property(int, notify=layoutChanged)
@@ -1722,6 +1738,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return True
 
     @Property(bool, notify=changed)
+    @_diag_count.getter('serverRunning')
     def serverRunning(self):
         return self.public_server is not None
 
@@ -1730,6 +1747,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return [key_summary(row) for row in self.store.data["server"]["keys"]]
 
     @Property("QStringList", notify=changed)
+    @_diag_count.getter('proxyAddresses')
     def proxyAddresses(self):
         return ["127.0.0.1"] + (lan_addresses() if self.store.data["server"]["lan"] else [])
 
@@ -1818,6 +1836,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("Key 已撤销，对新请求生效")
 
     @Property(str, notify=changed)
+    @_diag_count.getter('kernelVersion')
     def kernelVersion(self):
         try:
             return installed_version(self._release)
@@ -1828,22 +1847,27 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def appAbout(self): return self._app_about
 
     @Property(bool, notify=changed)
+    @_diag_count.getter('kernelBusy')
     def kernelBusy(self):
         return self._kernel_busy
 
     @Property(str, notify=changed)
+    @_diag_count.getter('lastSendError')
     def lastSendError(self):
         return self._last_send_error
 
     @Property(str, notify=changed)
+    @_diag_count.getter('kernelStatus')
     def kernelStatus(self):
         return self._kernel_status
 
     @Property(str, notify=changed)
+    @_diag_count.getter('latestVersion')
     def latestVersion(self):
         return self._latest
 
     @Property(str, notify=changed)
+    @_diag_count.getter('workspaceName')
     def workspaceName(self):
         if self._view.cowork:
             return Path(self._view.workspace).name or self._view.workspace
@@ -1873,6 +1897,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._sync_dangerous_approval(record)
 
     @Property(bool, notify=changed)
+    @_diag_count.getter('dangerousAllowed')
     def dangerousAllowed(self):
         return self._dangerous_allowed(self._view)
 
@@ -2589,6 +2614,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.emit()
 
     @Property('QVariantList', notify=changed)
+    @_diag_count.getter('availableFonts')
     def availableFonts(self):
         if not isinstance(QGuiApplication.instance(), QGuiApplication):
             return ["系统默认"]
@@ -2599,10 +2625,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return ["系统默认"] + [f for f in curated if f in installed or f in ("sans-serif", "serif")]
 
     @Property('QVariantList', notify=changed)
+    @_diag_count.getter('customThemes')
     def customThemes(self):
         return [dict(row, id='custom:' + row['id']) for row in theme_library(self.store.data.get('themes'))]
 
     @Property('QVariantMap', notify=changed)
+    @_diag_count.getter('themeStyle')
     def themeStyle(self):
         return next((row for row in self.customThemes if row['id'] == self.store.data['theme']), {})
 
@@ -2645,15 +2673,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.copy((self.root / 'app/theme-prompt.txt').read_text(encoding='utf-8'))
 
     @Property('QVariantMap', notify=changed)
+    @_diag_count.getter('modelGroup')
     def modelGroup(self):
         return group_settings(self.store.data, internal_ready=getattr(self.adapter, "ready", True))
 
     @Property(bool, notify=changed)
+    @_diag_count.getter('modelGroupReady')
     def modelGroupReady(self):
         return bool(self.store.data.get("modelGroup", {}).get("enabled") and any(
             model for _, _, model in configured_members(self.store.data, internal_ready=getattr(self.adapter, "ready", True))))
 
     @Property(bool, notify=changed)
+    @_diag_count.getter('modelGroupSelected')
     def modelGroupSelected(self):
         return self._view.provider == GROUP_PROVIDER
 

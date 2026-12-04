@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from PySide6.QtCore import QObject, Signal
 from umeko_provider_sdk.network import redact, secret_values
+from . import _diag_count
 from .network_retry import transient_failure, certificate_failure, describe_failure
 from .provider_errors import format_http_error, safe_text
 
@@ -100,6 +101,7 @@ class RequestDiagnostics(QObject):
                 self.latest.pop(record['providerId'], None)
             removed = self._prune_reports(path)
             self.latest = {key: value for key, value in self.latest.items() if value['id'] not in removed}
+        _diag_count.event("persist", record.get("providerId"), record["id"])
         self.changed.emit()
         return True
 
@@ -124,6 +126,7 @@ class RequestDiagnostics(QObject):
             with self.lock:
                 cleared = self.latest.pop(provider.get('id', ''), None)
             if cleared:
+                _diag_count.event("clear", provider.get("id"), cleared["id"])
                 self.changed.emit()
             return ''
         record = {'id': str(uuid.uuid4()), 'at': datetime.now(timezone.utc).isoformat(),
