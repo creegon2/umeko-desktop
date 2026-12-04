@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 
 Rectangle {
     id: pane
@@ -18,9 +19,13 @@ Rectangle {
     readonly property bool pluginInputFocused: !!pluginSurface.item && pluginSurface.item.activeFocus
     readonly property var documentEditor: backend.documentPreview.editor
     readonly property var editState: documentEditor.state
+    readonly property var previewState: backend.documentPreview.state
+    property string previewFileType: ""
+    onPreviewStateChanged: if (!previewState.busy) previewFileType = previewState.fileType || ""
     readonly property bool documentEditing: mode === "document" && backend.cowork.active && editState.editing
     readonly property bool documentInputFocused: documentEditing && !!documentEditSurface.item && documentEditSurface.item.inputFocused
     property string documentPath: ""
+    property string documentKind: "file"
     property string previewWidget: ""
     property var previewConversation: null
     property real preferredWidth: 480
@@ -61,16 +66,17 @@ Rectangle {
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
         address.focus = false
+        if (documentPath !== item.path) previewFileType = ""
         documentPath = item.path; pageTitle = item.title || item.name || item.path.split(/[\\/]/).pop()
+        documentKind = item.kind || "file"
         mode = "document"; opened = true
-        backend.documentPreview.load(documentPath, item.kind || "file")
+        backend.documentPreview.load(documentPath, documentKind)
     }
     function finishDocumentEdit(discard) {
         const path = documentPath
-        const kind = backend.documentPreview.state.kind || "file"
         if (discard) documentEditor.discard()
         else documentEditor.preview()
-        backend.documentPreview.load(path, kind)
+        backend.documentPreview.load(path, documentKind)
     }
     function returnFromDocument() {
         const source = previewWidget
@@ -124,21 +130,39 @@ Rectangle {
     }
     Item {
         id: viewSwitch; x: 16; y: heading.height; width: parent.width-32
+        // In CoWork the view switch also carries the edit view, the way GitHub and
+        // Obsidian put Edit next to Preview; plain text gets Preview / Edit.
+        // Keep the last resolved file type while the same preview reloads.
+        readonly property bool markup: ["markdown", "html"].includes(pane.previewFileType)
+        readonly property bool editTab: backend.cowork.active && pane.editState.available
         height: visible ? Theme.control(39) : 0
-        visible: pane.mode === "document" && !pane.documentEditing && ["markdown","html"].includes(backend.documentPreview.state.fileType || "")
-        Row { spacing: 3; anchors.verticalCenter: parent.verticalCenter
+        visible: pane.mode === "document" && (pane.documentEditing || (!pane.previewState.error && (markup || editTab)))
+        // Tabs keep their usual width; when the pane is too narrow for all labels (large text
+        // or longer English labels) the layout gives up the spare space around each label first.
+        RowLayout { spacing: 3; width: Math.min(parent.width, implicitWidth); anchors.verticalCenter: parent.verticalCenter
             Repeater {
-                model: ["source","rendered"]
+                model: (viewSwitch.markup ? ["source","rendered"] : ["preview"]).concat(viewSwitch.editTab ? ["edit"] : [])
                 ActionButton {
                     required property string modelData
                     objectName: "documentMode_" + modelData
-                    readonly property bool selected: backend.documentPreview.state.mode === modelData
-                    text: modelData === "source" ? I18n.t("源码") : backend.documentPreview.state.fileType === "html" ? I18n.t("网页") : I18n.t("渲染")
-                    width: Theme.control(70); height: Theme.control(29); quiet: true
-                    enabled: modelData === "source" || backend.documentPreview.state.fileType !== "html" || !!backend.documentPreview.state.renderable
-                    hint: !enabled ? I18n.t(backend.documentPreview.state.renderNote || "") : ""
+                    readonly property bool selected: pane.documentEditing ? modelData === "edit" : modelData === "preview" || backend.documentPreview.state.mode === modelData
+                    readonly property bool draft: modelData === "edit" && pane.editState.dirty && !pane.documentEditing
+                    text: modelData === "edit" ? I18n.t("编辑") + (draft ? " ●" : "") : modelData === "preview" ? I18n.t("预览") : modelData === "source" ? I18n.t("源码") : pane.previewFileType === "html" ? I18n.t("网页") : I18n.t("渲染")
+                    Layout.fillWidth: true; Layout.preferredWidth: Math.max(Theme.control(70), implicitWidth); Layout.maximumWidth: Layout.preferredWidth; Layout.minimumWidth: implicitWidth - 20; Layout.preferredHeight: Theme.control(29); quiet: true
+                    // After the editor refused this file (too large or not readable text), trying again gives the same error.
+                    readonly property bool refused: !pane.documentEditing && !pane.editState.dirty && ["size","format"].includes(pane.editState.error || "")
+                    enabled: !pane.editState.busy && !pane.previewState.busy && !pane.previewState.error
+                        && (modelData === "edit" ? !refused
+                            : modelData !== "rendered" || pane.previewFileType !== "html" || !!pane.previewState.renderable)
+                    hint: modelData === "edit" ? (draft ? (backend.language === "en" ? "Resume the unsaved draft" : "继续编辑未保存的草稿") : "")
+                        : !enabled ? I18n.t(backend.documentPreview.state.renderNote || "") : ""
                     background: Rectangle { radius: 7; color: parent.selected ? Theme.accentBg : parent.interactionHovered ? Theme.hover : "transparent" }
-                    onClicked: backend.documentPreview.setMode(backend.documentPreview.state.fileType,modelData)
+                    onClicked: {
+                        if (modelData === "edit") { if (!pane.documentEditing) pane.documentEditor.begin(); return }
+                        const fileType = pane.previewState.fileType
+                        if (pane.documentEditing) pane.finishDocumentEdit(false)
+                        if (modelData !== "preview") backend.documentPreview.setMode(fileType, modelData)
+                    }
                     Accessible.role: Accessible.RadioButton; Accessible.checked: selected
                 }
             }
@@ -149,14 +173,6 @@ Rectangle {
         Text { font.family: Theme.fontFamily; anchors.left: parent.left; anchors.right: fileActions.left; anchors.verticalCenter: parent.verticalCenter; text: pane.documentPath; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Row {
             id: fileActions; anchors.right: parent.right; spacing: 2
-            ActionButton {
-                objectName: "editDocumentPreviewButton"
-                visible: backend.cowork.active && pane.editState.available && !pane.documentEditing
-                text: pane.editState.dirty ? (backend.language === "en" ? "Resume draft" : "恢复草稿") : I18n.t("编辑")
-                enabled: !pane.editState.busy && !backend.documentPreview.state.busy && !backend.documentPreview.state.error
-                quiet: true; height: Theme.control(30); glyph: "edit"
-                onClicked: pane.documentEditor.begin()
-            }
             ActionButton { objectName: "copyDocumentPreviewButton"; visible: !pane.documentEditing; glyph: "copy"; quiet: true; width: Theme.control(30); height: Theme.control(30); enabled: !backend.documentPreview.state.busy && !backend.documentPreview.state.error; hint: I18n.t("复制预览内容"); onClicked: backend.documentPreview.copyAll() }
             ActionButton { objectName: "openDocumentFileButton"; glyph: "external-link"; quiet: true; width: Theme.control(30); height: Theme.control(30); hint: I18n.t("打开完整文件"); onClicked: backend.openChatboxPath(pane.documentPath, false) }
         }
@@ -228,6 +244,7 @@ Rectangle {
         visible: !pane.blocked
         sourceComponent: DocumentEditSurface {
             editor: pane.documentEditor
+            path: pane.documentPath
             onPreviewRequested: pane.finishDocumentEdit(false)
             onDiscardRequested: pane.finishDocumentEdit(true)
         }
