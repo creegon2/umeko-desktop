@@ -40,7 +40,7 @@ import { Type } from "typebox";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync } from "node:fs";
+import { appendFileSync, readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, realpathSync } from "node:fs";
 import { join, resolve, dirname, basename, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir, homedir } from "node:os";
@@ -522,8 +522,11 @@ async function bindSession(session) {
   const continuation = gatewayRecovery.bind(session, {emit, retry, publishMessage, blocked: () => blockedSessions.has(session)});
   let lastContext = "";
   const publishContext = () => {
+    const startedAt = performance.now();
     const usage = contextUsage(session), serialized = JSON.stringify(usage);
     if (serialized !== lastContext) { lastContext = serialized; emit({ type: "context_usage", usage }); }
+    const measurementFile = process.env.UMEKO_CONTEXT_MEASUREMENT;
+    if (measurementFile) appendFileSync(measurementFile, JSON.stringify({ ms: performance.now() - startedAt }) + "\n");
   };
   const asyncCompaction = createAsyncCompactionController({
     session,
