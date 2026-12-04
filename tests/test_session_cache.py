@@ -121,6 +121,42 @@ class SessionCacheTests(unittest.TestCase):
         self.assertTrue(previous.loaded)
         self.assertEqual(draft.draft, 'keep this')
 
+    def test_subagent_event_burst_trims_once_with_latest_state(self):
+        from types import SimpleNamespace
+        from app.controller_runtime import PiControllerMixin
+
+        record = self.kernel_record('current')
+        self.pool.touch(record, current=True)
+        calls = []
+        handled = []
+        self.pool.trim = Mock(side_effect=lambda: calls.append(handled[-1]))
+        host = SimpleNamespace(_closing=False, _view=record, _pool=self.pool,
+                               _subagents=SimpleNamespace(handle=lambda _, event: handled.append(event['number'])),
+                               store=SimpleNamespace(data={'sessionMeta': {}}))
+        for number in range(12):
+            PiControllerMixin._handle_pi_event(host, record, {'type': 'subagent_event', 'number': number})
+        self.assertEqual(calls, [])
+        self.app.processEvents()
+        self.assertEqual(calls, [11])
+        self.app.processEvents()
+        self.assertEqual(calls, [11])
+
+    def test_subagent_snapshot_keeps_idle_capacity_before_timer(self):
+        from types import SimpleNamespace
+        from app.controller_runtime import PiControllerMixin
+
+        self.pool.limit = 1
+        current = self.kernel_record('current')
+        child_owner = self.kernel_record('child', subagents_active=True)
+        self.pool.touch(current, current=True)
+        self.pool.touch(child_owner)
+        host = SimpleNamespace(_closing=False, _view=current, _pool=self.pool,
+                               _subagents=SimpleNamespace(handle=lambda record, _: setattr(record, 'subagents_active', False)),
+                               store=SimpleNamespace(data={'sessionMeta': {}}))
+        PiControllerMixin._handle_pi_event(host, child_owner, {'type': 'subagents', 'agents': []})
+        self.assertEqual(self.cached(), ['current'])
+        self.assertFalse(self.pool._trim_timer.isActive())
+
     def test_lru_touch_updates_order_and_evicted_placeholder_is_not_recounted(self):
         self.pool.limit = 3
         a, b, c, d = [self.kernel_record(name) for name in 'abcd']
