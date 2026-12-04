@@ -332,6 +332,10 @@ const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagen
   childSessionCreated({ sessionId, parentSessionId }) {
     if (parentSessionId) shellSnapshots.linkChild(sessionId, parentSessionId);
   },
+  childSessionFinished(id) {
+    backgroundJobs.dispose(id, { removeDirectory: true })?.catch(error =>
+      emit({ type: "notice", message: String(error) }));
+  },
   getParentRun: () => currentRun, getCowork: () => config?.cowork,
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
