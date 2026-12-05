@@ -9,7 +9,7 @@ import { runRemoteProcess } from "../runtime/remote-environments.mjs";
 import { createRemoteFiles } from "../runtime/remote-files.mjs";
 import { RemoteConnection } from "../runtime/remote-transport.mjs";
 
-const [host, home, directory, assetsDir] = process.argv.slice(2);
+const [host, home, directory, assetsDir, mode = "all"] = process.argv.slice(2);
 const control = join(directory, "ssh-control");
 mkdirSync(control, { recursive: true });
 process.env.UMEKO_SSH_TEST_CONTROL = control;
@@ -47,25 +47,63 @@ function interrupt(phase) {
 }
 
 try {
+  if (mode === "denial") {
+    const open = connection._openSocket.bind(connection);
+    const refused = [];
+    connection._openSocket = async (...args) => {
+      try {
+        await open(...args);
+      } catch (error) {
+        const denial = connection.tunnelDiagnostics.split("\n").find(line => line.includes("administratively prohibited"));
+        if (denial) refused.push(denial.trim());
+        throw error;
+      }
+    };
+    await assert.rejects(connection.waitForReady(AbortSignal.timeout(15_000)));
+    output("forward-denial", { refused, states });
+    assert.ok(refused.length >= 2, { refused, states });
+    assert.ok(states.some(row => row.state === "reconnecting"));
+    assert.ok(!states.some(row => row.state === "connected"));
+    process.exitCode = 0;
+  } else {
+    await exercise();
+  }
+} finally {
+  connection.close();
+}
+
+async function exercise() {
   await connection.waitForReady(AbortSignal.timeout(60_000));
 
-  await interrupt("idle");
+  if (mode === "all") {
+    await interrupt("idle");
 
-  const background = await commands.execute({ command: "printf 'first\\n'; sleep 35; printf 'last\\n'; exit 7", yieldMs: 1000 });
-  assert.equal(background.status, "running", background);
-  const backgroundOutage = interrupt("background");
-  let result = background;
-  let backgroundText = result.output || "";
-  while (result.status === "running") {
-    result = await commands.execute({ action: "read", sessionId: background.sessionId, yieldMs: 1000 });
-    backgroundText += result.output || "";
+    const background = await commands.execute({ command: "printf 'first\\n'; sleep 35; printf 'last\\n'; exit 7", yieldMs: 1000 });
+    assert.equal(background.status, "running", background);
+    const backgroundOutage = interrupt("background");
+    let result = background;
+    let backgroundText = result.output || "";
+    while (result.status === "running") {
+      result = await commands.execute({ action: "read", sessionId: background.sessionId, yieldMs: 1000 });
+      backgroundText += result.output || "";
+    }
+    await backgroundOutage;
+    output("background", { beforeDrop: background.output, totalOutput: backgroundText, exitCode: result.exitCode });
+    assert.equal(backgroundText, "first\nlast\n");
+    assert.equal(result.exitCode, 7);
+
   }
-  await backgroundOutage;
-  output("background", { beforeDrop: background.output, totalOutput: backgroundText, exitCode: result.exitCode });
-  assert.equal(backgroundText, "first\nlast\n");
-  assert.equal(result.exitCode, 7);
-
   let foregroundOutage;
+  const readPages = [];
+  const rpc = connection.rpc.bind(connection);
+  connection.rpc = async (method, params, options) => {
+    const reply = await rpc(method, params, options);
+    if (method === "process/read") {
+      readPages.push({ afterSeq: params.afterSeq, nextSeq: reply.nextSeq, processId: params.processId,
+        chunks: reply.chunks.map(chunk => chunk.seq), exitCode: reply.exitCode });
+    }
+    return reply;
+  };
   const foreground = await runRemoteProcess(connection, "linux", {
     argv: ["/bin/bash", "-c", "printf 'first\\n'; sleep 35; printf 'last\\n'; exit 7"],
     timeoutMs: 90_000,
@@ -74,10 +112,15 @@ try {
     },
   });
   await foregroundOutage;
-  output("foreground", { totalOutput: foreground.stdout, exitCode: foreground.exitCode, failure: foreground.failure });
+  connection.rpc = rpc;
   assert.ok(foregroundOutage);
-  assert.equal(foreground.stdout, "first\nlast\n");
+  const observed = readPages.filter(page => page.chunks.length || page.exitCode !== null);
+  const retained = await rpc("process/read", { processId: observed[0].processId, afterSeq: null, waitMs: 0 });
+  const chunks = retained.chunks.map(chunk => ({ seq: chunk.seq, text: Buffer.from(chunk.chunk, "base64").toString("utf8") }));
+  output("foreground", { totalOutput: foreground.stdout, exitCode: foreground.exitCode, pages: observed, retained: chunks });
+  assert.equal(chunks.map(chunk => chunk.text).join(""), "first\nlast\n");
   assert.equal(foreground.exitCode, 7);
+  if (mode === "all") assert.equal(foreground.stdout, "first\nlast\n");
 
   const source = join(directory, "upload.bin");
   const destination = join(directory, "download.bin");
@@ -102,6 +145,4 @@ try {
   assert.equal(notified.at(-1), payloadBytes);
   assert.ok(notified.every((n, i) => i === 0 || n > notified[i - 1]));
   assert.ok((await read(source)).equals(await read(destination)));
-} finally {
-  connection.close();
 }
