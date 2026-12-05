@@ -29,7 +29,8 @@ jobs:
           chmod a+r "$installer"
           version="$(node --version)"
           node_root="$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"
-          sudo -H -u umekobash env METHOD=script PROFILE=/home/umekobash/.bashrc bash "$installer"
+          sudo -H -u umekobash mkdir -p /home/umekobash/.nvm
+          sudo -H -u umekobash env METHOD=script PROFILE=/home/umekobash/.bashrc NVM_DIR=/home/umekobash/.nvm bash "$installer"
           versions=/home/umekobash/.nvm/versions/node
           sudo -H -u umekobash mkdir -p "$versions"
           sudo -H -u umekobash ln -s "$node_root" "$versions/$version"
