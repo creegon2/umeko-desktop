@@ -4,6 +4,7 @@ import { RemoteConnection } from "../runtime/remote-transport.mjs";
 import { remoteLoginEnvironment, runRemoteProcess } from "../runtime/remote-process.mjs";
 
 const hang = process.argv[3] === "hang";
+const nodeVersion = /^v\d+\.\d+\.\d+$/.test(process.argv[3] ?? "") ? process.argv[3] : null;
 const host = hang ? "ci-noise" : "ci-bash";
 const connection = new RemoteConnection({ host, platform: "linux" }, { assetsDir: process.argv[2] });
 try {
@@ -30,9 +31,13 @@ try {
       size: login.functions.length, conda: /^conda \(\)/m.test(login.functions), module: /^module \(\)/m.test(login.functions) });
   }
   const cwd = hang ? "/home/umekonoise/work" : "/home/umekobash/work";
-  const command = hang ? 'pwd; printf "clean_stdout\\n"; exit 7' :
+  let command = hang ? 'pwd; printf "clean_stdout\\n"; exit 7' :
     'set -e; conda activate ~/test-env; printf "%s\\n" "$CONDA_PREFIX"; module load probe; printf "%s\\n" "$UMEKO_MODULE_PROBE"';
-  const expected = hang ? `${cwd}\nclean_stdout\n` : "/home/umekobash/test-env\nmodule_loaded\n";
+  let expected = hang ? `${cwd}\nclean_stdout\n` : "/home/umekobash/test-env\nmodule_loaded\n";
+  if (nodeVersion) {
+    command += `; nvm use --silent ${nodeVersion}; printf "%s\\n" "$NVM_BIN"; node --version`;
+    expected += `/home/umekobash/.nvm/versions/node/${nodeVersion}/bin\n${nodeVersion}\n`;
+  }
   const exitCode = hang ? 7 : 0;
   const foreground = await runRemoteProcess(connection, "linux", { argv: ["/bin/bash", "-c", command],
     login: "shell", cwd, timeoutMs: 15_000, drain: true });
