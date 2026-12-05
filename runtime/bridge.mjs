@@ -23,6 +23,7 @@ import { createSandboxPreparation, ordinaryGitBash, prepareSandboxSearch, resolv
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
+import { resourceDiagnostics, startResourceDiagnostics } from "./resource-diagnostics.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
@@ -343,6 +344,7 @@ const textOf = content => typeof content === "string" ? content : (content || []
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
 const compactionText = data => `已压缩：${data.before} → ${data.after} tokens`;
 let runtime, config, modelRuntime, selectedModel, executing = false, unsubscribe, closing = false;
+startResourceDiagnostics(Pi.ModelRuntime, () => runtime?.session.sessionManager.getSessionId());
 let trackingTask = false, adoptedRun = false;
 
 function taskDelivery(source, id, items, failed = 0) {
@@ -949,6 +951,7 @@ async function reloadSession(session) {
 async function restoreSubagentSession(child, context, customTools) {
   if (!existsSync(child.outputFile)) throw new Error("子代理的原生会话文件已不存在。");
   const manager = Pi.SessionManager.open(child.outputFile);
+  globalThis[resourceDiagnostics]?.restoring(manager.getSessionId());
   const model = modelRuntime.getModel("umeko", context?.model || runtime.session.model?.id);
   if (!model) throw new Error("原子代理使用的模型已不在供应商配置中。");
   const profile = config.cowork ? coworkSubagentFromPrompt(context?.systemPrompt) : undefined;

@@ -258,6 +258,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
       sessions.set(id,{session,queue,unsubscribe:cleanup,retryState:()=>retryState,compactionRow:()=>compaction?compactionRow:undefined,failCompaction:error=>{
         if(compaction)finishCompaction({errorMessage:error.message});
       }});
+      globalThis[Symbol.for("umeko:resource-diagnostics")]?.observe(session.sessionManager.getSessionId(), session);
       pendingSessions.delete(attach);
       const row = rows.get(id);
       if (row) update("progress",{id},{...row.tool.subagent,outputFile:session.sessionManager.getSessionFile()});
@@ -573,6 +574,11 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, get
     })();
     getService = loaded.getService;
     resumeTools = loaded.resumeTools;
+    const diagnostic = globalThis[Symbol.for("umeko:resource-diagnostics")];
+    if (diagnostic) {
+      unbind.push(pi.events.on("subagents:child:session-created", event => diagnostic.created(event)));
+      unbind.push(pi.events.on("subagents:child:disposed", event => diagnostic.disposed(event)));
+    }
     for (const channel of channels) unbind.push(pi.events.on("subagents:" + channel, event => update(channel, event)));
     if (childSessionCreated) unbind.push(pi.events.on("subagents:child:session-created", childSessionCreated));
     unbind.push(pi.events.on("subagents:child:disposed", event => {
