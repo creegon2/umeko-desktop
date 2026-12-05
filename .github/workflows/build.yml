@@ -1,25 +1,47 @@
-name: 远程 Shell 函数诊断
+name: 三种 SSH 转发限制的远程文件工具验证
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  probe:
+  transfer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '22'
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq openssh-server zsh lmod ripgrep
-          npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
-          python3 scripts/fetch-remote-exec.py --platform linux --output "$RUNNER_TEMP/exec-assets"
+      - run: bash scripts/ci-linux-libraries.bash openssh-server zsh lmod ripgrep xterm gnome-keyring dbus-x11 extra-cmake-modules libgl1-mesa-dev libxkbcommon-dev libxcb1-dev libx11-dev libegl1 libopengl0 libgl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 libxcb-render-util0 libxcb-randr0 libxcb-xfixes0 libnss3 libasound2t64 libpulse0
+      - run: bash setup.sh
+      - run: .venv/bin/python scripts/fetch-remote-exec.py --platform linux --arch x64 --output runtime/releases/coding-1.5.2/remote-exec-assets
+      - name: 通过真实网关和 Pi 执行远程命令及文件传输
+        run: |
           bash scripts/ci-ssh-login-fixtures.bash
-          node tests/remote_login_probe.mjs "$RUNNER_TEMP/exec-assets"
-          printf '%s\n' 'printf "startup text\n"' 'exec /usr/bin/sleep 45' | sudo -u umekonoise tee /home/umekonoise/.bash_profile >/dev/null
-          node tests/remote_login_probe.mjs "$RUNNER_TEMP/exec-assets" hang
+          dbus-run-session -- bash -ec '
+            printf "ci-ephemeral-password" | gnome-keyring-daemon --unlock --components=secrets
+            for host in ci-no-forward ci-remote-forward ci-key-restricted; do
+              .venv/bin/python tests/remote_environments_real.py --source --host "$host" --platform linux \
+                --run-dir "$RUNNER_TEMP/$host-files" --remote-root /home/umekobash/work \
+                --payload-mib 50 --long-seconds 45 --outage-seconds 30
+            done
+          '
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: restricted-ssh-files
+          path: |
+            ${{ runner.temp }}/ci-*-files/result.json
+            ${{ runner.temp }}/ci-*-files/events.jsonl
+            ${{ runner.temp }}/ci-*-files/chat-tool-rows.json
+            ${{ runner.temp }}/ci-*-files/ssh-control/clients.jsonl
+          retention-days: 7
