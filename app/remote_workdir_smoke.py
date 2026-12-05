@@ -377,12 +377,38 @@ class WorkdirAcceptance:
             'uiReconnectingText': self.ui_reconnecting_text,
         }
 
+    def _check_login_commands(self, case):
+        commands = {
+            'bash': [
+                ('profile', 'login_probe', 'login_probe'),
+                ('bashrc', 'bashrc_probe', 'bashrc_probe'),
+                ('conda', 'conda activate ~/test-env && printf "%s\\n" "$CONDA_PREFIX"', '/home/umekobash/test-env'),
+                ('lmod', 'module load probe && printf "%s\\n" "$UMEKO_MODULE_PROBE"', 'module_loaded'),
+            ],
+            'zsh': [('zprofile', 'login_probe', 'login_probe'), ('zshrc', 'zshrc_probe', 'zshrc_probe')],
+            'sh': [('profile', 'login_probe', 'login_probe')],
+            'noise': [('startup', 'pwd; printf "clean_stdout\\n"; exit 7', 'clean_stdout')],
+        }
+        failures = []
+        for name, command, expected in commands[case]:
+            output = self.call_tool('bash', {'command': command}, label=name)
+            ok = expected in output and 'not found' not in output
+            if case == 'noise':
+                ok = ok and 'banner' not in output and '/home/umekonoise/work/' in output and '7' in output
+            self.note('login-command', case=case, check=name, ok=ok, output=output[:500])
+            if not ok:
+                failures.append(name)
+        return failures
+
     def run_main(self):
         self._configure_model()
         active, mirror = self._run_dialog_flow()
+        case = self.spec.get('loginCase')
+        failures = self._check_login_commands(case) if case else []
         self._run_seven_tools()
         self._run_four_plugins(active)
         self._run_reconnect_check()
+        assert not failures, ('Login commands failed', failures)
         rows = self.backend.projectRows
         proj = next((r for r in rows if r.get('environment') == active['environment'] and r.get('remotePath') == active['remotePath']), None)
         assert proj is not None, rows
