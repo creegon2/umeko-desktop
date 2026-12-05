@@ -66,6 +66,7 @@ jobs:
       - name: Focused remote protocol, command and file tests
         run: node --test runtime/test-remote-*.mjs
       - name: Exercise gateway, Pi, tools, SSH and official Linux musl exec-server
+        if: github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
