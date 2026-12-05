@@ -2,11 +2,12 @@
 set -euo pipefail
 
 result=0
-fixture="$RUNNER_TEMP/ssh-login"
+fixture="$(cat "$RUNNER_TEMP/ssh-login/fixture-path")"
 cleanup() {
   for pid in "$fixture"/*.pid; do
     if [ -f "$pid" ]; then sudo kill "$(cat "$pid")"; fi
   done
+  cp "$fixture/"*.log "$RUNNER_TEMP/ssh-login/"
 }
 trap cleanup EXIT
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-fixture="$RUNNER_TEMP/ssh-login"
-mkdir -p "$fixture" "$HOME/.ssh"
+fixture="$(mktemp -d /tmp/umeko-ssh.XXXXXX)"
+mkdir -p "$RUNNER_TEMP/ssh-login" "$HOME/.ssh"
+printf '%s\n' "$fixture" > "$RUNNER_TEMP/ssh-login/fixture-path"
 chmod 755 "$fixture"
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/host"
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/client"
@@ -17,6 +18,7 @@ bash "$fixture/miniforge.sh" -b -p "$fixture/miniforge"
 create_user() {
   local user="$1" shell="$2"
   sudo useradd --create-home --shell "$shell" "$user"
+  sudo passwd -d "$user" >/dev/null
   sudo install -d -m 755 -o "$user" -g "$user" "/home/$user/work/sample-sub" "/home/$user/login-bin" "/home/$user/rc-bin"
 }
 
@@ -129,6 +131,6 @@ add_host ci-remote-forward umekobash 30383
 add_host ci-key-restricted umekobash 30384
 
 # Validate the real interactive commands before asking Umeko.
-ssh -o BatchMode=yes ci-bash 'exec /bin/bash -lic "set -e; login_probe; bashrc_probe; conda activate ~/test-env && printf \"%s\\n\" \"\$CONDA_PREFIX\"; module load probe && printf \"%s\\n\" \"\$UMEKO_MODULE_PROBE\""' </dev/null
+ssh -o BatchMode=yes ci-bash 'exec /bin/bash -lic "set -e; login_probe; bashrc_probe; conda activate ~/test-env; printf \"%s\\n\" \"\$CONDA_PREFIX\"; module load probe && printf \"%s\\n\" \"\$UMEKO_MODULE_PROBE\""' </dev/null
 ssh -o BatchMode=yes ci-zsh 'exec /usr/bin/zsh -lic "login_probe && zshrc_probe"' </dev/null
 ssh -o BatchMode=yes ci-sh 'exec /bin/sh -lic login_probe' </dev/null
