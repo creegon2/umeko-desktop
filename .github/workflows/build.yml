@@ -21,3 +21,5 @@ jobs:
           python3 scripts/fetch-remote-exec.py --platform linux --output "$RUNNER_TEMP/exec-assets"
           bash scripts/ci-ssh-login-fixtures.bash
           node tests/remote_login_probe.mjs "$RUNNER_TEMP/exec-assets"
+          printf '%s\n' 'printf "startup text\n"' 'exec /usr/bin/sleep 45' | sudo -u umekonoise tee /home/umekonoise/.bash_profile >/dev/null
+          node tests/remote_login_probe.mjs "$RUNNER_TEMP/exec-assets" hang
