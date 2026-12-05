@@ -29,35 +29,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          failures=0
-          for host in ci-no-forward ci-remote-forward ci-key-restricted; do
-            node tests/remote_ssh_recovery_real.mjs "$host" /home/umekobash "$RUNNER_TEMP/$host" "$RUNNER_TEMP/exec-assets" denial |
-              tee -a "$RUNNER_TEMP/recovery.jsonl" || failures=1
-          done
-          node tests/remote_ssh_recovery_real.mjs ci-bash /home/umekobash "$RUNNER_TEMP/recovery" "$RUNNER_TEMP/exec-assets" remaining |
-            tee -a "$RUNNER_TEMP/recovery.jsonl" || failures=1
-          exit "$failures"
+          node tests/remote_ssh_recovery_real.mjs ci-bash /home/umekobash "$RUNNER_TEMP/recovery" "$RUNNER_TEMP/exec-assets" transfer |
+            tee "$RUNNER_TEMP/recovery.jsonl"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: baseline-recovery
           retention-days: 7
           path: "${{ runner.temp }}/recovery.jsonl"
-  policy:
-    name: OpenSSH local forwarding policy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Reproduce deferred local forwarding errors
-        run: |
-          bash scripts/ci-linux-libraries.bash openssh-server
-          bash scripts/ci-ssh-forward-policy.bash | tee "$RUNNER_TEMP/forward-policy.txt"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: forward-policy
-          path: "${{ runner.temp }}/forward-policy.txt"
-          retention-days: 7

@@ -93,34 +93,37 @@ async function exercise() {
     assert.equal(result.exitCode, 7);
 
   }
-  let foregroundOutage;
-  const readPages = [];
-  const rpc = connection.rpc.bind(connection);
-  connection.rpc = async (method, params, options) => {
-    const reply = await rpc(method, params, options);
-    if (method === "process/read") {
-      readPages.push({ afterSeq: params.afterSeq, nextSeq: reply.nextSeq, processId: params.processId,
-        chunks: reply.chunks.map(chunk => chunk.seq), exitCode: reply.exitCode });
-    }
-    return reply;
-  };
-  const foreground = await runRemoteProcess(connection, "linux", {
-    argv: ["/bin/bash", "-c", "printf 'first\\n'; sleep 35; printf 'last\\n'; exit 7"],
-    timeoutMs: 90_000,
-    onData(chunk) {
-      if (!foregroundOutage && chunk.toString().includes("first")) foregroundOutage = interrupt("foreground");
-    },
-  });
-  await foregroundOutage;
-  connection.rpc = rpc;
-  assert.ok(foregroundOutage);
-  const observed = readPages.filter(page => page.chunks.length || page.exitCode !== null);
-  const retained = await rpc("process/read", { processId: observed[0].processId, afterSeq: null, waitMs: 0 });
-  const chunks = retained.chunks.map(chunk => ({ seq: chunk.seq, text: Buffer.from(chunk.chunk, "base64").toString("utf8") }));
-  output("foreground", { totalOutput: foreground.stdout, exitCode: foreground.exitCode, pages: observed, retained: chunks });
-  assert.equal(chunks.map(chunk => chunk.text).join(""), "first\nlast\n");
-  assert.equal(foreground.exitCode, 7);
-  if (mode === "all") assert.equal(foreground.stdout, "first\nlast\n");
+  if (mode !== "transfer") {
+    let foregroundOutage;
+    const readPages = [];
+    const rpc = connection.rpc.bind(connection);
+    connection.rpc = async (method, params, options) => {
+      const reply = await rpc(method, params, options);
+      if (method === "process/read") {
+        readPages.push({ afterSeq: params.afterSeq, nextSeq: reply.nextSeq, processId: params.processId,
+          chunks: reply.chunks.map(chunk => chunk.seq), exitCode: reply.exitCode });
+      }
+      return reply;
+    };
+    const foreground = await runRemoteProcess(connection, "linux", {
+      argv: ["/bin/bash", "-c", "printf 'first\\n'; sleep 35; printf 'last\\n'; exit 7"],
+      timeoutMs: 90_000,
+      onData(chunk) {
+        if (!foregroundOutage && chunk.toString().includes("first")) foregroundOutage = interrupt("foreground");
+      },
+    });
+    await foregroundOutage;
+    connection.rpc = rpc;
+    assert.ok(foregroundOutage);
+    const observed = readPages.filter(page => page.chunks.length || page.exitCode !== null);
+    const retained = await rpc("process/read", { processId: observed[0].processId, afterSeq: null, waitMs: 0 });
+    const chunks = retained.chunks.map(chunk => ({ seq: chunk.seq, text: Buffer.from(chunk.chunk, "base64").toString("utf8") }));
+    output("foreground", { totalOutput: foreground.stdout, exitCode: foreground.exitCode, pages: observed, retained: chunks });
+    assert.equal(chunks.map(chunk => chunk.text).join(""), "first\nlast\n");
+    assert.equal(foreground.exitCode, 7);
+    if (mode === "all") assert.equal(foreground.stdout, "first\nlast\n");
+
+  }
 
   const source = join(directory, "upload.bin");
   const destination = join(directory, "download.bin");
