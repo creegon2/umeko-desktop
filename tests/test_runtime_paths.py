@@ -11,7 +11,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.filesystem_paths import filesystem_path, ordinary_path
-from app.pi_runtime import PACKAGE, patch_powershell_formatted_output, project_runtime, verify_runtime
+from app.pi_runtime import (
+    PACKAGE,
+    patch_powershell_formatted_output,
+    project_runtime,
+    verify_runtime,
+)
 
 
 class RuntimeReaderTests(unittest.TestCase):
@@ -69,6 +74,41 @@ class RuntimeReaderTests(unittest.TestCase):
             self.assertEqual(paths.returncode, 1)
             self.assertIn("中文文件.txt", paths.stdout.decode("utf-8"))
             self.assertIn("不存在.txt", paths.stderr.decode("utf-8"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_cached_powershell_script_transport_updates_old_hook(self):
+        from app.pi_runtime import (
+            patch_bash_job, patch_command_sessions, patch_powershell_output_encoding,
+            patch_powershell_script_transport, patch_shell_environment,
+        )
+
+        runtime = Path(__file__).resolve().parents[1] / "runtime"
+        tools = Path("node_modules") / PACKAGE / "dist/core/tools"
+        with tempfile.TemporaryDirectory() as temporary:
+            release = Path(temporary)
+            (release / tools).mkdir(parents=True)
+            for name in ("powershell.js", "bash.js"):
+                shutil.copyfile(runtime / tools / name, release / tools / name)
+            patch_bash_job(release)
+            patch_shell_environment(release, runtime / "bridge.mjs")
+            patch_command_sessions(release, runtime / "bridge.mjs")
+            patch_powershell_output_encoding(release)
+            patch_powershell_script_transport(release)
+            expected = {}
+            for name, blocks in (("powershell.js", 2), ("bash.js", 3)):
+                tool = release / tools / name
+                updated = tool.read_text(encoding="utf-8")
+                expected[tool] = updated
+                old, count = re.subn(
+                    r"(/\* umeko-powershell-script-\d+ )[0-9a-f]{64}( \*/).*?(?=/\* umeko-powershell-script-\d+ end \*/)",
+                    lambda match: match[1] + "0" * 64 + match[2] + "/* old cached adapter */",
+                    updated, flags=re.S,
+                )
+                self.assertEqual(count, blocks, name)
+                tool.write_text(old, encoding="utf-8")
+            patch_powershell_script_transport(release)
+            for tool, updated in expected.items():
+                self.assertEqual(tool.read_text(encoding="utf-8"), updated)
 
     def test_prepared_runtime_is_not_rewritten_by_concurrent_test_lanes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -158,6 +198,7 @@ class RuntimePathTests(unittest.TestCase):
         (source_io / "system-prompt.mjs").write_text("fixture")
         (source_io / "update-cleanup.mjs").write_text("fixture")
         (source_io / "apply-patch.mjs").write_text("fixture")
+        (source_io / "powershell-script.mjs").write_text("fixture")
         (source_io / "markdown-preview.mjs").write_text("fixture")
         (source_io / "umeko-docs").mkdir()
         (source_io / "umeko-docs/guide.md").write_text("deep docs")
