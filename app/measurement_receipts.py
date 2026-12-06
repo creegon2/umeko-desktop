@@ -15,8 +15,9 @@ from .transcript_index import memory_weight
 
 def allocation_location(frame):
     parts = Path(frame.filename).parts
-    if 'app' in parts:
-        return '/'.join(parts[parts.index('app'):]), frame.lineno
+    for package in ('app', 'umeko_provider_sdk'):
+        if package in parts:
+            return '/'.join(parts[parts.index(package):]), frame.lineno
     return parts[-1] if parts else '<unknown>', frame.lineno
 
 
@@ -54,7 +55,6 @@ def sessions(controller):
             'subagent_projection_bytes': memory_weight(projections[record.key]) if record.key in projections else 0,
             'session_meta_bytes': memory_weight(session_meta[record.id]) if record.id in session_meta else 0,
             'render_cache_bytes': memory_weight(controller._chat_model._prepared) if record is controller._view else None,
-            'render_model_bytes': controller._chat_model.retainedBytes() if record is controller._view else None,
         })
     return rows
 
@@ -131,7 +131,6 @@ def start_measurements(app, engine, controller, directory):
             providers = len(diagnostics.latest)
         receipt = {
             'start_qpc_ns': started,
-            'end_qpc_ns': time.perf_counter_ns(),
             'tracemalloc_current_bytes': traced[0],
             'tracemalloc_overhead_bytes': trace_overhead,
             'top_lines': lines,
@@ -149,6 +148,7 @@ def start_measurements(app, engine, controller, directory):
             'diagnostic_provider_count': providers,
             'diagnostic_latest_bytes': latest_bytes,
         }
+        receipt['end_qpc_ns'] = time.perf_counter_ns()
         pending = directory / (label + '.tmp')
         pending.write_text(json.dumps(receipt), encoding='utf-8')
         pending.replace(directory / (label + '.json'))
