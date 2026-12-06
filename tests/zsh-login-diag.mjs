@@ -26,11 +26,12 @@ try {
     condaInCapture: /(?:^|\n)conda\s*\(\)/.test(captured?.functions ?? ""),
     envKeys: Object.keys(captured?.env ?? {}).filter(name => name.startsWith("CONDA")) }));
   const result = await runRemoteProcess(connection, "linux", {
-    argv: ["/bin/sh", "-c", 'whence -w conda; conda activate ~/test-env && printf "%s\\n" "$CONDA_PREFIX"'],
+    argv: ["/bin/sh", "-c", '[[ -o aliases ]] && printf "aliases on\\n"; whence -w conda; conda activate ~/test-env && printf "%s\\n" "$CONDA_PREFIX"'],
     login: "shell", cwd, timeoutMs: 10_000,
   });
   console.log(JSON.stringify(result));
-  assert.equal(result.stdout, "conda: function\n/home/umekozsh/test-env\n");
+  assert.equal(result.stdout, "aliases on\nconda: function\n/home/umekozsh/test-env\n");
+  assert.equal(result.stderr, "");
 } finally {
   connection.close();
 }
