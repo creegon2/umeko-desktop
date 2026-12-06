@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from . import subagent_measurement as probes
 
 from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
@@ -75,10 +76,12 @@ class Subagents(QObject):
         controller.changed.connect(self._characters_changed)
         self.changed.connect(self._refresh_presentation_state)
 
+    @probes.timed('refresh_presentation_state')
     def _refresh_presentation_state(self):
         self.presentation.busy_value = self.selected.get("status") in ACTIVE or bool(self.presentation.status)
         self.presentation.chatChanged.emit()
 
+    @probes.timed('characters_changed')
     def _characters_changed(self):
         self._projection_cache.clear()
         self.changed.emit()
@@ -113,14 +116,17 @@ class Subagents(QObject):
 
     @Property("QVariantList", notify=changed)
     def agents(self):
+        probes.mark('agents')
         return list(self._projection(self.controller._view).values())
 
     @Property("QVariantList", notify=changed)
     def activeAgents(self):
+        probes.mark('activeAgents')
         return [row for row in self.agents if row["active"]]
 
     @Property(int, notify=changed)
     def activeCount(self):
+        probes.mark('activeCount')
         return len(self.activeAgents)
 
     @Property(QObject, constant=True)
@@ -262,6 +268,10 @@ class Subagents(QObject):
         self.closeView()
         self.sync(self.controller._view)
         self.changed.emit()
+
+    @Slot(str)
+    def recordDelegate(self, component):
+        probes.mark("delegate:" + component)
 
     @Slot(str)
     def open(self, agent_id):

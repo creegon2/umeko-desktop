@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 from PySide6.QtCore import QProcess, QTimer
+from . import subagent_measurement as probes
 
 from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
@@ -881,50 +882,62 @@ class PiControllerMixin:
                     record.messages[-1]["thinking"] = event["thinking"]
                 transcript = True
         elif kind == "tool":
-            record.pet_activity = 'working'
-            if record.preparing_tools:
-                record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
-            if isinstance(event.get("subagent"), dict):
-                if not event["subagent"].get("resumeCall"):
-                    self._subagents.merge(record, event["subagent"])
-                previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
-                # Live progress belongs to the independent side pane. Keep the
-                # main transcript card stable until its state changes.
-                if previous and previous.get("state") == event["state"]:
-                    return
-            record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
-            found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)
-            tool = found[1] if found else None
-            if found:
-                dirty = found[0]
-            if tool is None:
-                if not record.messages or (record.messages[-1]["role"] != "assistant" or record.messages[-1].get("customType") == "umeko-compaction"):
-                    record.messages.append({"role": "assistant", "text": "", "error": False})
-                tool = tool_view(event["id"], event["name"], event.get("args", {}), record.workspace)
-                record.messages[-1].setdefault("tools", []).append(tool)
-            if isinstance(event.get("subagent"), dict):
-                tool["subagent"] = dict(event["subagent"])
-                if isinstance(event.get("args"), dict):
-                    tool["arguments"] = dict(event["args"])
-            tool["state"] = event["state"]
-            if event['name'] in ('image_gen', 'voice_gen'):
-                if event['state'] != 'running':
-                    tool.pop('generationPending', None)
-                elif event.get('generationPending') is True and not record.cancelled:
-                    tool['generationPending'] = True
-            if event['name'] == 'apply_patch' and event['state'] == 'done':
-                tool['patchFiles'] = patch_files(event.get('patchFiles'))
-            if isinstance(event.get('video'), dict):
-                tool['video'] = dict(event['video'])
-            if event['name'] == 'analyze_image' and isinstance(event.get('args'), dict):
-                tool['arguments'] = dict(event['args'])
-            if event.get("media"):
-                tool["media"] = event["media"]
-                if visible:
-                    self._open_chatbox_previews(record, event)
-            if event.get("result") is not None:
-                tool["result"] = event["result"]
-            transcript = True
+            _tool_branch_started = probes.now()
+            try:
+                record.pet_activity = 'working'
+                if record.preparing_tools:
+                    record.preparing_tools = [tool for tool in record.preparing_tools if tool['id'] != event['id']]
+                if isinstance(event.get("subagent"), dict):
+                    if not event["subagent"].get("resumeCall"):
+                        _merge_started = probes.now()
+                        try:
+                            self._subagents.merge(record, event["subagent"])
+                        finally:
+                            probes.elapsed('merge', _merge_started)
+                    _history_scan_started = probes.now()
+                    try:
+                        previous = next((tool for message in record.messages for tool in message.get("tools", []) if tool["id"] == event["id"]), None)
+                    finally:
+                        probes.elapsed('history_scan', _history_scan_started)
+                    # Live progress belongs to the independent side pane. Keep the
+                    # main transcript card stable until its state changes.
+                    if previous and previous.get("state") == event["state"]:
+                        return
+                record.tool_status = event["name"] + (" · 运行中" if event["state"] == "running" else " · 失败" if event["state"] == "error" else " · 完成")
+                found = next(((i, tool) for i in range(len(record.messages) - 1, -1, -1) for tool in record.messages[i].get("tools", []) if tool["id"] == event["id"]), None)
+                tool = found[1] if found else None
+                if found:
+                    dirty = found[0]
+                if tool is None:
+                    if not record.messages or (record.messages[-1]["role"] != "assistant" or record.messages[-1].get("customType") == "umeko-compaction"):
+                        record.messages.append({"role": "assistant", "text": "", "error": False})
+                    tool = tool_view(event["id"], event["name"], event.get("args", {}), record.workspace)
+                    record.messages[-1].setdefault("tools", []).append(tool)
+                if isinstance(event.get("subagent"), dict):
+                    tool["subagent"] = dict(event["subagent"])
+                    if isinstance(event.get("args"), dict):
+                        tool["arguments"] = dict(event["args"])
+                tool["state"] = event["state"]
+                if event['name'] in ('image_gen', 'voice_gen'):
+                    if event['state'] != 'running':
+                        tool.pop('generationPending', None)
+                    elif event.get('generationPending') is True and not record.cancelled:
+                        tool['generationPending'] = True
+                if event['name'] == 'apply_patch' and event['state'] == 'done':
+                    tool['patchFiles'] = patch_files(event.get('patchFiles'))
+                if isinstance(event.get('video'), dict):
+                    tool['video'] = dict(event['video'])
+                if event['name'] == 'analyze_image' and isinstance(event.get('args'), dict):
+                    tool['arguments'] = dict(event['args'])
+                if event.get("media"):
+                    tool["media"] = event["media"]
+                    if visible:
+                        self._open_chatbox_previews(record, event)
+                if event.get("result") is not None:
+                    tool["result"] = event["result"]
+                transcript = True
+            finally:
+                probes.elapsed('tool_branch', _tool_branch_started)
         elif kind == "network_retry":
             record.network_retry = event if event.get("active") and not record.cancelled else {}
             if visible:
