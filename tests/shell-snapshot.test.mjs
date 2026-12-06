@@ -57,6 +57,7 @@ test("the Windows Bash capture quotes paths, prefers uppercase temp keys, and pr
   assert.match(captured.PATH, /^-wp:/);
   assert.equal(captured.SERVICE_ROUTE, "/v1");
   assert.equal(captured.TZ, "Asia/Shanghai");
+  assert.equal(capture("export -n PATH\n").PATH, captured.PATH);
 
   const fallback = capture('export TMP="/unchanged/failure" TEMP="/unchanged/empty" TMPDIR=""\n');
   assert.equal(fallback.TMP, "/unchanged/failure");

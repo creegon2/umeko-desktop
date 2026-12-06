@@ -157,15 +157,18 @@ if [ -x /usr/bin/cygpath ]; then
     name="\${entry%%=*}"
     value="\${entry#*=}"
     case "$name" in
-      PATH|LD_LIBRARY_PATH|ORIGINAL_PATH) mode=-wp ;;
+      LD_LIBRARY_PATH|ORIGINAL_PATH) mode=-wp ;;
       HOME|SHELL|TMPDIR|TMP|TEMP|tmp|temp) mode=-w ;;
       *) printf '%s\\0' "$entry"; continue ;;
     esac
-    if [ -n "$value" ] && converted=$(/usr/bin/cygpath "$mode" "$value") && [ -n "$converted" ]; then
+    if [ -n "$value" ] && converted="$(/usr/bin/cygpath "$mode" "$value")" && [ -n "$converted" ]; then
       value="$converted"
     fi
     printf '%s=%s\\0' "$name" "$value"
   done < <(command env -0)
+  if [ -n "\${PATH-}" ] && converted="$(/usr/bin/cygpath -wp "$PATH")" && [ -n "$converted" ]; then
+    printf 'PATH=%s\\0' "$converted"
+  fi
 else
   command env -0
 fi`;
