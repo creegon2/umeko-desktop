@@ -48,8 +48,8 @@ export function preferRealExecutables(pathEntries) {
   return ordered;
 }
 
-function setEnv(env, key, value) {
-  const name = windows ? Object.keys(env).find(name => name.toLowerCase() === key.toLowerCase()) || key : key;
+function setEnv(env, key, value, caseInsensitive = windows) {
+  const name = caseInsensitive ? Object.keys(env).find(name => name.toLowerCase() === key.toLowerCase()) || key : key;
   env[name] = value;
 }
 
@@ -64,7 +64,7 @@ function prefixPath(env, directories) {
   setEnv(env, "PATH", [...prepend, ...path].join(delimiter));
 }
 
-export function parseCapturedEnvironment(stdout) {
+export function parseCapturedEnvironment(stdout, windowsGitBash = false) {
   const start = stdout.lastIndexOf(marker);
   if (start < 0 || !stdout.endsWith("\0")) throw new Error("Missing shell environment");
   const environment = Object.create(null);
@@ -73,7 +73,14 @@ export function parseCapturedEnvironment(stdout) {
     if (separator < 1) continue;
     const key = item.slice(0, separator);
     if (!blockedShellEnvKey(key) && !shellLocalKeys.test(key) && !runtimeSessionKeys.test(key)) {
-      setEnv(environment, key, item.slice(separator + 1));
+      const value = item.slice(separator + 1);
+      if (windowsGitBash && /^(TMP|TEMP)$/i.test(key)) {
+        const name = key.toUpperCase();
+        // Git Bash can export the effective value and the original Windows value together.
+        if (key === name || !Object.hasOwn(environment, name)) environment[name] = value;
+      } else {
+        setEnv(environment, key, value, windowsGitBash || windows);
+      }
     }
   }
   return environment;
@@ -140,21 +147,42 @@ async function refreshWindowsEnvironment(base, powerShell, cwd, previousPath) {
   }
 }
 
+export function bashCaptureScript(windowsGitBash) {
+  const script = String.raw`printf "\0UMEKO_SHELL_ENV\0"; command env -0`;
+  if (!windowsGitBash) return script;
+  // Convert the paths in the MSYS conv_envvars table and retain the other exported values.
+  return `printf "\\0UMEKO_SHELL_ENV\\0"
+if [ -x /usr/bin/cygpath ]; then
+  while IFS= read -r -d '' entry; do
+    name="\${entry%%=*}"
+    value="\${entry#*=}"
+    case "$name" in
+      PATH|LD_LIBRARY_PATH|ORIGINAL_PATH) mode=-wp ;;
+      HOME|SHELL|TMPDIR|TMP|TEMP|tmp|temp) mode=-w ;;
+      *) printf '%s\\0' "$entry"; continue ;;
+    esac
+    if [ -n "$value" ] && converted=$(/usr/bin/cygpath "$mode" "$value") && [ -n "$converted" ]; then
+      value="$converted"
+    fi
+    printf '%s=%s\\0' "$name" "$value"
+  done < <(command env -0)
+else
+  command env -0
+fi`;
+}
+
 async function capture(shellName, config, env, cwd, prepareCapture) {
   if (!config || config.commandTransport === "stdin") return null;
   let args;
   if (shellName === "powershell") {
     args = ["-NoLogo", "-NonInteractive", "-Command", powershellCapture];
   } else {
-    // Git Bash reports PATH in MSYS syntax; convert it before giving it back to Win32.
-    const script = String.raw`printf "\0UMEKO_SHELL_ENV\0"; command env -0`;
-    const windowsPath = String.raw`; printf "PATH=%s\0" "$(/usr/bin/cygpath -wp "$PATH")"`;
-    args = ["--login", "-i", "-c", windows ? script + windowsPath : script];
+    args = ["--login", "-i", "-c", bashCaptureScript(windows)];
   }
   try {
     const command = await prepareCapture?.({ file: config.shell, args, env, cwd }) || { file: config.shell, args, env, cwd };
     const { stdout } = await run(command.file, command.args, { ...captureOptions, env: command.env, cwd: command.cwd });
-    const result = parseCapturedEnvironment(stdout);
+    const result = parseCapturedEnvironment(stdout, windows && shellName === "bash");
     if (windows) setEnv(result, "PATH", preferRealExecutables(entries(getEnv(result, "PATH"))).join(";"));
     return result;
   } catch {

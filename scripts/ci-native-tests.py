@@ -116,6 +116,7 @@ NODE_WINDOWS = [
     ('windows-command-host', 'Windows command host forgets a stopped command after its deadline and still goes idle'),
     ('windows-command-host', 'Windows command host does not hold an idle Node child open'),
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
+    ('shell-snapshot', 'Windows Git Bash can use /tmp after replaying its login snapshot'),
     ('command-sessions', 'command stdin remains available after the command is handed off'),
     ('update-engine', 'Windows parent handle remains unsignaled after exit code is set; timeout leaves installation untouched'),
     ('update-engine', 'Windows installer holds the live parent handle until termination before replacing files'),

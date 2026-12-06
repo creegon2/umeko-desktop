@@ -1,15 +1,111 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { chmod, copyFile, mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join, win32 } from "node:path";
 import { test } from "node:test";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "../runtime/node_modules/@earendil-works/pi-ai/dist/index.js";
-import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables } from "../runtime/shell-snapshot.mjs";
+import * as shellSnapshot from "../runtime/shell-snapshot.mjs";
+
+const { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables } = shellSnapshot;
+const windows = process.platform === "win32";
+const gitBash = windows && (process.env.UMEKO_TEST_GIT_BASH || join(process.env.ProgramFiles, "Git", "bin", "bash.exe"));
+const execute = (file, args, options) => execFileSync(file, args, {
+  encoding: "utf8", windowsHide: true, timeout: 10_000, ...options,
+});
 
 test("a shell snapshot reads exported values and does not retain secrets or mutable shell state", () => {
   const output = "profile banner\n\0UMEKO_SHELL_ENV\0PATH=a\0VALUE=one=two\nthree\0TEST_API_KEY=secret\0PWD=old\0PI_SESSION_ID=other\0";
   assert.deepEqual({ ...parseCapturedEnvironment(output) }, { PATH: "a", VALUE: "one=two\nthree" });
   assert.throws(() => parseCapturedEnvironment("failure"), /Missing shell environment/);
+});
+
+test("the Windows Bash capture quotes paths, prefers uppercase temp keys, and preserves other values", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "umeko-shell-capture-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const fake = join(cwd, "cygpath");
+  await writeFile(fake, [
+    "#!/bin/bash",
+    '[[ "$#" == 2 ]] || exit 2',
+    'case "$2" in',
+    '  /unchanged/failure) printf "discarded"; exit 1 ;;',
+    '  /unchanged/empty) exit 0 ;;',
+    'esac',
+    'printf "%s:%s" "$1" "$2"',
+  ].join("\n"));
+  await chmod(fake, 0o755);
+  const profile = [
+    'export TMP="/kept path/中文" tmp="/other temp" TEMP="/kept temp" temp="/other value"',
+    'export HOME="/home with spaces" SHELL="/usr/bin/bash" LD_LIBRARY_PATH="/first:/second path" ORIGINAL_PATH="/original path:/usr/bin"',
+    'export SERVICE_ROUTE="/v1" TZ="Asia/Shanghai"',
+    'unset TMPDIR',
+  ].join("\n") + "\n";
+  const script = shellSnapshot.bashCaptureScript(true).replaceAll("/usr/bin/cygpath", "./cygpath");
+  const env = { ...process.env };
+  delete env.BASH_ENV;
+  const capture = prefix => parseCapturedEnvironment(execute(gitBash || "/bin/bash",
+    ["--noprofile", "--norc", "-c", profile + prefix + script], { cwd, env }), true);
+  const captured = capture("");
+  assert.equal(captured.TMP, "-w:/kept path/中文");
+  assert.equal(captured.TEMP, "-w:/kept temp");
+  assert.deepEqual(Object.keys(captured).filter(key => /^(TMP|TEMP)$/i.test(key)).sort(), ["TEMP", "TMP"]);
+  assert.equal(captured.TMPDIR, undefined);
+  assert.equal(captured.HOME, "-w:/home with spaces");
+  assert.equal(captured.SHELL, "-w:/usr/bin/bash");
+  assert.equal(captured.LD_LIBRARY_PATH, "-wp:/first:/second path");
+  assert.equal(captured.ORIGINAL_PATH, "-wp:/original path:/usr/bin");
+  assert.match(captured.PATH, /^-wp:/);
+  assert.equal(captured.SERVICE_ROUTE, "/v1");
+  assert.equal(captured.TZ, "Asia/Shanghai");
+
+  const fallback = capture('export TMP="/unchanged/failure" TEMP="/unchanged/empty" TMPDIR=""\n');
+  assert.equal(fallback.TMP, "/unchanged/failure");
+  assert.equal(fallback.TEMP, "/unchanged/empty");
+  assert.equal(fallback.TMPDIR, "");
+  await rm(fake);
+  const missing = capture("");
+  assert.equal(missing.TMP, "/kept path/中文");
+  assert.equal(missing.TEMP, "/kept temp");
+  assert.equal(missing.TMPDIR, undefined);
+});
+
+test("Windows Git Bash can use /tmp after replaying its login snapshot", { skip: !windows }, async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "umeko-shell-git-bash-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, "临时 folder");
+  await mkdir(dir);
+  // The MSYS mount table is shared by processes using the same runtime installation.
+  const source = join(dirname(dirname(gitBash)), "usr", "bin");
+  const bin = join(cwd, "git", "usr", "bin");
+  const etc = join(cwd, "git", "etc");
+  await mkdir(bin, { recursive: true });
+  await mkdir(etc);
+  const runtimeFiles = (await readdir(source)).filter(name => /^msys-.*\.dll$/i.test(name));
+  await Promise.all([...runtimeFiles, "bash.exe", "env.exe", "cygpath.exe", "ls.exe"]
+    .map(name => copyFile(join(source, name), join(bin, name))));
+  await copyFile(join(dirname(dirname(gitBash)), "etc", "fstab"), join(etc, "fstab"));
+  await writeFile(join(etc, "profile"), 'export HOME="$(/usr/bin/cygpath -u "$UMEKO_TEST_HOME")" PATH="/usr/bin:$PATH"\n');
+  const bash = join(bin, "bash.exe");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(HOME|USERPROFILE|BASH_ENV|ENV)$/i.test(key)));
+  Object.assign(env, { HOME: cwd, USERPROFILE: cwd, UMEKO_TEST_HOME: cwd });
+  await writeFile(join(cwd, ".bash_profile"), [
+    'export TMP="$HOME/临时 folder" TEMP="$HOME/临时 folder"',
+    'export tmp="$HOME/unused lower temp" temp="$HOME/unused lower temp"',
+    'export UMEKO_SNAPSHOT_PROBE=ok',
+    'unset TMPDIR',
+  ].join("\n") + "\n");
+  const snapshots = createShellSnapshots({
+    getShellConfig: () => ({ shell: bash }),
+    getPowerShellConfig: () => null,
+    prepareCapture: command => ({ ...command, env: { ...command.env, ...env } }),
+    cwd,
+  });
+  assert.equal((await snapshots.refresh("git-bash")).bash, "captured");
+  const replay = await snapshots.environment("bash", "git-bash");
+  assert.equal(replay.UMEKO_SNAPSHOT_PROBE, "ok");
+  const output = execute(bash, ["--noprofile", "--norc", "-c", "ls -ld /tmp >/dev/null && cygpath -w /tmp"],
+    { cwd, env: replay, stdio: ["ignore", "pipe", "pipe"] });
+  assert.equal(win32.normalize(output.trim()), win32.normalize(dir));
 });
 
 test("a session falls back to its own inherited environment, refreshes, and retains bundled tools", async () => {
