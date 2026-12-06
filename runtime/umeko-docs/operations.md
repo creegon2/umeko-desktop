@@ -173,7 +173,7 @@ Widget 只读查询：`widgets.list`、`widgets.docs`、`widgets.messages`、`wi
 | 返回字段 | 含义 |
 | --- | --- |
 | `ok`、`operation`、`error` | 成功标志、操作名和失败说明。失败时保留已经采到的字段。 |
-| `umekoVersion`、`piVersion`、`osVersion` | Umeko、Pi 和操作系统版本。 |
+| `umekoVersion`、`piVersion`、`osVersion` | Umeko、Pi 和操作系统版本。Windows 的 `osVersion` 含系统名称、可用时的显示版本（如 `25H2`）和括号内的内部版本号（如 `26200`）。 |
 | `umekoUptimeMs`、`osUptimeMs` | 从 Umeko 主进程启动、从系统开机起经过的毫秒。系统无法读取时为 `null`。 |
 | `instances` | `piProcesses`、`globalAgents`、`commandHosts`、`terminalHosts`、`widgetHosts`、`scheduledTaskHosts`、`mcpServers`、`backgroundCommands`、`commandProcesses`、`otherChildProcesses`。计数按进程角色互斥。后台命令按命令宿主下的命令根进程计数，其后代归 `commandProcesses`。 |
 | `processes[]` | 每行包含 `pid`、`executableName`（文件名）、`role`、`workingSetBytes`（驻留物理内存）、`privateBytes`（Windows 私有提交内存，其他系统为 `null`）、`cpuPercentOfMachine`（整机 CPU 百分比 0–100）、`cpuTimeMs`（进程累计 CPU 毫秒）。 |
