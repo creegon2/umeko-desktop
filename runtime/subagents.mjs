@@ -402,7 +402,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }
     for (const entry of branch) if (entry.type === "custom" && entry.customType === "subagents:record" && entry.data?.id && rows.has(entry.data.id)) {
       const child = rows.get(entry.data.id).tool.subagent;
-      if (entry.data.outputFile) child.outputFile = entry.data.outputFile;
+      if (!child.outputFile && entry.data.outputFile) child.outputFile = entry.data.outputFile;
     }
     for (const [id,row] of rows) if (active.has(row.tool.subagent.status) && !getService?.()?.getRecord(id)) {
       row.tool.state = "interrupted"; row.tool.subagent.status = "stopped";
@@ -642,7 +642,22 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     } catch (error) { reply(false,error.message); }
   }
 
-  function dispose() {
+  function saveSnapshot({ tool, toolCallId, ownerEntryId }) {
+    api?.appendEntry("umeko-subagent", { version: 1, tool, toolCallId, ownerEntryId });
+  }
+
+  function dispose({ persistInterrupted = false } = {}) {
+    if (persistInterrupted) {
+      for (const [id, row] of rows) {
+        const { subagent } = row.tool;
+        if (!active.has(subagent.status)) continue;
+        const record = restoring.has(id) ? subagent : getService?.()?.getRecord(id) ?? subagent;
+        const status = record.status || subagent.status;
+        const tool = subagentTool(row.tool, "progress", { id }, { ...record, status: active.has(status) ? "stopped" : status });
+        try { saveSnapshot({ ...row, tool }); }
+        catch (error) { emit({ type: "notice", message: error.message }); }
+      }
+    }
     generation++;
     admissionLife?.abort();
     if (globalThis[admissionKey] === admissionHook) delete globalThis[admissionKey];
@@ -687,24 +702,26 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     const owner = previous?.toolCallId || scope?.toolCallId;
     if (previous?.continuation === continuation && JSON.stringify(previous?.tool) === JSON.stringify(tool)) return;
     const ownerEntryId = previous?.ownerEntryId || scope?.ownerEntryId;
-    rows.set(event.id, { tool, toolCallId: owner, ownerEntryId,
-      continuation: active.has(tool.subagent.status) ? continuation : undefined });
-    for (const attach of [...pendingSessions]) attach();
+    const row = { tool, toolCallId: owner, ownerEntryId,
+      continuation: active.has(tool.subagent.status) ? continuation : undefined };
+    rows.set(event.id, row);
+    const before = previous?.tool.subagent;
+    const after = tool.subagent;
+    if (!before || before.status !== after.status || before.isBackground !== after.isBackground ||
+        before.outputFile !== after.outputFile || before.result !== after.result || before.error !== after.error ||
+        before.completedAt !== after.completedAt) {
+      saveSnapshot(row);
+    }
     emit({ type: "tool", id: tool.id, name: tool.name, args: tool.arguments,
       state: tool.state, result: tool.result, subagent: tool.subagent });
     if (continuation && (continuation !== previous?.continuation || previous.tool.state !== tool.state)) {
       emit({ type: "tool", id: continuation.id, name: tool.name, args: boundedArgs(continuation.args),
         state: tool.state, result: tool.result, subagent: resumeCard(event.id, continuation.args, tool.state, tool.subagent) });
     }
-    // Keep durable state/tool-use transitions; spinner/text changes are transient.
-    const before = previous?.tool.subagent;
+    for (const attach of [...pendingSessions]) attach();
     if (active.has(before?.status) && terminal.has(tool.subagent.status)) {
       const id = sessions.get(event.id)?.session.sessionManager.getSessionId();
       if (id) childSessionFinished?.(id);
-    }
-    if (!before || channel !== "progress" || before.toolUses !== tool.subagent.toolUses ||
-        before.status !== tool.subagent.status || before.isBackground !== tool.subagent.isBackground) {
-      api?.appendEntry("umeko-subagent", { version: 1, tool, toolCallId: owner, ownerEntryId });
     }
     if (tool.state === "running" && !timer) {
       // Public background snapshots expose counters, deliberately not partial text.
@@ -777,8 +794,8 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       }
       return childSessionFinished?.(event.sessionId);
     }));
-    pi.on("session_before_switch", dispose);
-    pi.on("session_shutdown", dispose);
+    pi.on("session_before_switch", () => dispose({ persistInterrupted: true }));
+    pi.on("session_shutdown", () => dispose({ persistInterrupted: true }));
     pi.on("session_start", (_event,ctx) => hydrate(ctx.sessionManager?.getBranch()));
     await loaded.factory(new Proxy(pi, {
       get(target, property) {

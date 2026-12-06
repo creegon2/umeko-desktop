@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
@@ -611,9 +612,15 @@ async function bindSession(session) {
   };
   const continuation = gatewayRecovery.bind(session, {emit, retry, publishMessage, blocked: () => blockedSessions.has(session)});
   let lastContext = "";
-  const publishContext = () => {
+  const publishContext = (event, origin = "subscription") => {
+    const started = performance.now();
     const usage = contextUsage(session), serialized = JSON.stringify(usage);
     if (serialized !== lastContext) { lastContext = serialized; emit({ type: "context_usage", usage }); }
+    const elapsedMs = performance.now() - started;
+    const destination = process.env.UMEKO_CONTEXT_MEASUREMENT;
+    if (destination) appendFileSync(destination, JSON.stringify({ elapsedMs, origin,
+      eventType: event?.type ?? null, entryType: event?.entry?.type ?? null,
+      customType: event?.entry?.customType ?? null }) + "\n");
   };
   const asyncCompaction = createAsyncCompactionController({
     session,
@@ -626,7 +633,7 @@ async function bindSession(session) {
     isEnabled: () => asyncAutoCompactionEnabled && !closing,
     isCurrentSession: () => runtime?.session === session,
     emit,
-    publishContext,
+    publishContext: () => publishContext(null, "async_compaction"),
   });
   activeAsyncCompaction = asyncCompaction;
   if (originalPrepareRequest) {
@@ -809,7 +816,11 @@ async function bindSession(session) {
       clearTimeout(retryTimer);
       if (retryState.active) retry({ active: false });
     }
-    if (["entry_appended", "message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext();
+    if (event.type === "entry_appended") {
+      // Context edits can alter an earlier message without projecting a message of their own.
+      if (event.entry?.type === "context_edit" ||
+          (event.entry && Pi.sessionEntryToContextMessages(event.entry).length)) publishContext(event);
+    } else if (["message_end", "compaction_end", "agent_end"].includes(event.type)) publishContext(event);
     asyncCompaction.observeEvent(event);
     sideChat.observe(session, event);
   });
@@ -839,7 +850,7 @@ async function bindSession(session) {
     },
   });
   exposeNativeTools(session);
-  publishContext();
+  publishContext(null, "session_bound");
 }
 
 function contextUsage(session) {
@@ -1830,7 +1841,7 @@ async function shutdown() {
   umekoControl.clear();
   remoteEnvironments.dispose();
   subagentAdmission.close();
-  subagents.dispose();
+  subagents.dispose({ persistInterrupted: true });
   piCommands.clear();
   clearDialogs();
   await backgroundJobs.disposeAll();
