@@ -20,6 +20,24 @@ MAX_GROUP_ROWS = 512
 OPEN_ROWS = 20
 
 
+def _retained_size(root, seen):
+    size = 0
+    stack = [root]
+    while stack:
+        value = stack.pop()
+        identity = id(value)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        size += sys.getsizeof(value)
+        if isinstance(value, dict):
+            stack.extend(value.keys())
+            stack.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            stack.extend(value)
+    return size
+
+
 class ChatModel(QAbstractListModel):
     MessageRole = Qt.UserRole + 1
     questionsChanged = Signal()
@@ -742,30 +760,19 @@ class ChatModel(QAbstractListModel):
     def retainedBytes(self):
         """Model-owned Python data; shared caches and QML images are separate."""
         seen = set()
-        def weight(value):
-            identity = id(value)
-            if identity in seen:
-                return 0
-            seen.add(identity)
-            size = sys.getsizeof(value)
-            if isinstance(value, dict):
-                size += sum(weight(key) + weight(item) for key, item in value.items())
-            elif isinstance(value, (list, tuple, set, frozenset)):
-                size += sum(weight(item) for item in value)
-            return size
         values = (self.rows, self._questions, self._source, self._source_starts,
                   self._live_hints,
                   self._wanted, self._pending, self._failed, self._prepared,
                   self._metadata, self._heights, self._height_keys, self._content_heights,
                   self._indexed_content_keys, self._group_starts, self._layout)
-        size = weight(values)
+        size = _retained_size(values, seen)
         for snapshot in (self.snapshot, self._inflight_snapshot):
             if snapshot is None:
                 continue
             if id(snapshot) not in seen:
                 seen.add(id(snapshot))
                 size += sys.getsizeof(snapshot)
-                size += sum(weight(value) for key, value in vars(snapshot).items() if key != 'repository')
+                size += sum(_retained_size(value, seen) for key, value in vars(snapshot).items() if key != 'repository')
         return size
 
     @staticmethod

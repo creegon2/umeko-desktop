@@ -7,9 +7,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
-from pypinyin import lazy_pinyin
 
 from .skill_management import skill_command
+
+
+def _title_pinyin(titles):
+    from pypinyin import lazy_pinyin
+
+    return {title: lazy_pinyin(title) for title in titles}
 
 
 class SlashCommands(QObject):
@@ -21,6 +26,9 @@ class SlashCommands(QObject):
         self.b, self._skills, self._context, self._pending = backend, [], None, None
         self._loaded_at = 0
         self._entries = []
+        self._pinyin = {}
+        self._pinyin_requested = False
+        self._pinyin_pending = False
         backend.viewChanged.connect(self.invalidate)
         backend.desktopPlugins.changed.connect(self._widgets_changed)
         backend.jobDone.connect(self.finished)
@@ -46,9 +54,18 @@ class SlashCommands(QObject):
 
     def _publish(self):
         rows = self._build_entries()
+        titles = {row['title'] for row in rows if not row['title'].isascii()}
+        self._pinyin = {title: syllables for title, syllables in self._pinyin.items() if title in titles}
+        for row in rows:
+            if row['title'] in self._pinyin:
+                row['titlePinyin'] = self._pinyin[row['title']]
         if rows != self._entries:
             self._entries = rows
             self.changed.emit()
+        missing = titles.difference(self._pinyin)
+        if missing and self._pinyin_requested and not self._pinyin_pending and not self.b._closing:
+            self._pinyin_pending = True
+            self.b._job('slash-pinyin', lambda: _title_pinyin(missing))
 
     @Property('QVariantList', notify=changed)
     def entries(self):
@@ -72,7 +89,13 @@ class SlashCommands(QObject):
             rows.extend({**row, 'description': row.get('descriptions', {}).get(self.b.language, row['description']),
                          'scope': labels.get(row['scopeKey'], labels['global'])[english]}
                         for row in self._skills)
-        return [{**row, 'titlePinyin': lazy_pinyin(row['title'])} for row in rows]
+        return rows
+
+    @Slot()
+    def preparePinyin(self):
+        if not self.b._closing:
+            self._pinyin_requested = True
+            self._publish()
 
     @Slot()
     def refresh(self):
@@ -92,6 +115,16 @@ class SlashCommands(QObject):
         self.b._job('slash-skills', lambda: skill_command(release, cwd, agent_dir, agent, action='list', **options))
 
     def finished(self, name, result):
+        if name == 'slash-pinyin':
+            self._pinyin_pending = False
+            if self.b._closing:
+                return
+            if result.get('ok'):
+                self._pinyin.update(result['value'])
+                self._publish()
+            else:
+                self._pinyin_requested = False
+            return
         if name != 'slash-skills':
             return
         key, self._pending = self._pending, None
