@@ -83,6 +83,35 @@ class SlashCommandTests(unittest.TestCase):
         c.invalidate(); c.refresh()
         self.assertEqual(len(self.b.jobs), 3)
 
+    def test_pinyin_waits_for_the_menu_and_indexes_late_chinese_skills(self):
+        c = self.commands
+        self.b.desktopPlugins.sessionPlugins = [dict(id='guide', name='重庆指南', iconGlyph='skill')]
+        self.b.desktopPlugins.changed.emit()
+        self.assertFalse(self.b.jobs)
+        self.assertTrue(all('titlePinyin' not in row for row in c.entries))
+
+        c.preparePinyin()
+        c.preparePinyin()
+        self.assertEqual([name for name, _ in self.b.jobs], ['slash-pinyin'])
+        name, work = self.b.jobs.pop()
+        c.finished(name, {'ok': True, 'value': work()})
+        widget = next(row for row in c.entries if row['group'] == 'Widgets')
+        self.assertEqual(widget['titlePinyin'], ['chong', 'qing', 'zhi', 'nan'])
+
+        self.payload['value']['skills'][0]['path'] = '/skills/文档整理/SKILL.md'
+        c.refresh()
+        c.finished('slash-skills', self.payload)
+        name, work = self.b.jobs.pop()
+        self.assertEqual(name, 'slash-pinyin')
+        readings = work()
+        self.assertEqual(readings, {'文档整理': ['wen', 'dang', 'zheng', 'li']})
+        c.finished(name, {'ok': True, 'value': readings})
+        skill = next(row for row in c.entries if row['group'] == '技能')
+        self.assertEqual(skill['titlePinyin'], ['wen', 'dang', 'zheng', 'li'])
+        self.b.desktopPlugins.enabled = False
+        self.b.desktopPlugins.changed.emit()
+        self.assertNotIn('文档整理', c._pinyin)
+
 
 if __name__ == '__main__':
     unittest.main()

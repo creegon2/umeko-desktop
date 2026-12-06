@@ -45,6 +45,27 @@ class RetainedViewTests(unittest.TestCase):
         self.assertIs(a._reader, c._reader)
         self.assertIs(a._presentation, c._presentation)
 
+    def test_budget_pulse_skips_the_sole_model_then_evicts_in_switch_order(self):
+        views = ConversationViews(capacity=5)
+        self.addCleanup(views.close)
+        evicted = []
+        views.evicted.connect(evicted.append)
+        first = views.select('first')
+        first.update([{'role': 'user', 'text': 'one'}])
+        with patch.object(first, 'retainedBytes', wraps=first.retainedBytes) as measure:
+            views._trim_current()
+            measure.assert_not_called()
+            views.select('second')
+            measure.assert_called_once()
+        views.select('third')
+        self.assertIs(views.select('first'), first)
+        retained = views.retained_bytes()
+        self.assertEqual(retained, sum(model.retainedBytes() for model in views.models.values()))
+        views.byte_limit = first.retainedBytes()
+        views._trim_current()
+        self.assertEqual(evicted, ['second', 'third'])
+        self.assertEqual(list(views.models), ['first'])
+
     def test_viewport_requests_are_bounded_and_inactive_models_do_not_page(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'history.jsonl'

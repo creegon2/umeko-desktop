@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 Item {
     id: root
@@ -18,6 +19,7 @@ Item {
     signal chooseFiles()
     signal messageSent()
     property bool slashDismissed: false
+    property bool slashPinyinRequested: false
     readonly property bool slashVisible: !launchMode && prompt.activeFocus && !prompt.inputMethodComposing && /^\//.test(prompt.text) && !slashDismissed
     readonly property bool wantsSuggestion: visible && enabled && !launchMode && !backend.running
         && !backend.loading && !backend.kernelBusy && !attachmentItems.length && !prompt.text.length
@@ -98,7 +100,18 @@ Item {
     }
     Connections { target: backend; function onEditorText(text) { root.resetHistory(); root.setText(text) } }
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false; root.resetHistory() } }
-    onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
+    onSlashVisibleChanged: {
+        slashPinyinRequested = false
+        if (slashVisible) backend.slashCommands.refresh()
+    }
+    Connections {
+        target: root.Window.window
+        enabled: root.slashVisible && !root.slashPinyinRequested
+        function onFrameSwapped() {
+            root.slashPinyinRequested = true
+            backend.slashCommands.preparePinyin()
+        }
+    }
     CompactCommandMenu {
         id: slashMenu
         z: 20; width: parent.width

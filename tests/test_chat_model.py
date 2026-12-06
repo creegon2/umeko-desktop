@@ -1,10 +1,30 @@
 import copy
+import sys
+from types import SimpleNamespace
 import unittest
 
 from app.chat_model import ChatModel
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_retained_bytes_counts_shared_cycles_and_snapshot_values_once(self):
+        class Model:
+            retainedBytes = ChatModel.retainedBytes
+
+        model = Model()
+        shared = ['recorded text']
+        shared.append(shared)
+        fields = ('rows', '_questions', '_source', '_source_starts', '_live_hints', '_wanted',
+                  '_pending', '_failed', '_prepared', '_metadata', '_heights', '_height_keys',
+                  '_content_heights', '_indexed_content_keys', '_group_starts', '_layout')
+        for field in fields:
+            setattr(model, field, shared)
+        label = 'partial snapshot'
+        model.snapshot = SimpleNamespace(data=shared, label=label, repository=bytearray(100_000))
+        model._inflight_snapshot = model.snapshot
+        expected = sum(map(sys.getsizeof, ((shared,) * len(fields), shared, shared[0], model.snapshot, label)))
+        self.assertEqual(model.retainedBytes(), expected)
+
     def test_partial_response_keeps_failure_separate_and_request_details_discoverable(self):
         identifier = '12345678-1234-1234-1234-123456789abc'
         failure = 'Provider failed [Umeko:' + identifier + ']'
