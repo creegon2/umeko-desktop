@@ -1,4 +1,5 @@
 """Decorate explicit web links in the unchanged rendered document."""
+from .stream_timing import timed as _timed, document_size as _size
 import queue
 import threading
 
@@ -23,6 +24,7 @@ def link_info(link, source):
     return {'kind':link.kind, 'target':link.target, '_source':source}
 
 
+@_timed("resolve_spans", lambda plain, fragments, *a: (len(plain), len(fragments)))
 def resolve_spans(plain, fragments, previous, cancelled):
     """Only plain Python values enter the scanner; no Qt object crosses threads."""
     units = utf16_offsets(plain)
@@ -118,6 +120,7 @@ class TextLinks(QObject):
         return self._links.get(href, {}) if self._applied_generation == self._generation else {}
 
     @Slot()
+    @_timed("TextLinks.refresh", lambda self: _size(self._document if self._document is not None and shiboken6.isValid(self._document) else None))
     def refresh(self):
         if self._applying: return
         self._generation += 1
@@ -178,6 +181,7 @@ class TextLinks(QObject):
         self.changed.emit()
 
     @Slot(int, object)
+    @_timed("TextLinks._deliver", lambda self, generation, spans: (_size(self._document if self._document is not None and shiboken6.isValid(self._document) else None)[0], len(spans)))
     def _deliver(self, generation, spans):
         self._reading = False
         if generation == self._generation and self._document is not None and shiboken6.isValid(self._document) and self._enabled and self._active:

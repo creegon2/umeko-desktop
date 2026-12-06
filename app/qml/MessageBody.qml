@@ -13,19 +13,51 @@ Column {
     property int blockOffset: 0
     property bool compact: false
     property var preparedBlocks: null
-    readonly property var blocks: root.text.length ? (preparedBlocks || Markdown.blocks(root.text, root.markdown, root.compact)) : []
+    readonly property var timingProbe: typeof streamTiming !== "undefined" && streamTiming.active ? streamTiming : null
+    readonly property var blocks: root.text.length ? (preparedBlocks || profileBlocks(root.text, root.markdown, root.compact)) : []
+    function profileBlocks(value, markdown, compact) {
+        if (!timingProbe) return Markdown.blocks(value, markdown, compact)
+        const stamp = timingProbe.start()
+        const result = Markdown.blocks(value, markdown, compact)
+        timingProbe.finish("Markdown.blocks", value.length, result.length, stamp)
+        return result
+    }
+    function forQt(value, table, held) {
+        const stamp = timingProbe ? timingProbe.start() : 0
+        const result = table === undefined ? Markdown.forQt(value) : Markdown.forQt(value, table, held)
+        if (timingProbe) timingProbe.finish("Markdown.forQt", value.length, result.length, stamp)
+        return result
+    }
+    function clearStamp(editor, stamp) {
+        if (editor && editor.pendingStamp === stamp) editor.pendingStamp = 0
+    }
+    function assignText(editor, value) {
+        const sameInput = editor.timingEpoch > 0 && editor.lastAssignedText === value
+        editor.lastAssignedText = value
+        const stamp = ++editor.timingEpoch
+        editor.pendingStamp = stamp
+        const controller = root.selectionController && root.selectionController.dataSource
+        const origin = !controller || controller === backend ? "parent" : "conversation"
+        timingProbe.assign(editor, value, editor.timingKind, editor.messageIndex, editor.blockIndex, sameInput, origin)
+        Qt.callLater(root.clearStamp, editor, stamp)
+    }
     spacing: compact ? 6 : 12
     // Formulas become images once rendered; until then they stay as source.
     // The binding only follows the renderer while one of its formulas is missing.
     function markup(text, editor) {
+        const spanStamp = timingProbe ? timingProbe.start() : 0
         const spans = Markdown.mathSpans(text)
-        if (!spans.length || typeof mathRenderer === "undefined") return Markdown.forQt(text)
+        if (timingProbe) timingProbe.finish("Markdown.mathSpans", text.length, spans.length, spanStamp)
+        if (!spans.length || typeof mathRenderer === "undefined") return forQt(text)
         mathRenderer.styleRevision
-        const table = mathRenderer.table(Markdown.mathRequests(spans), editor.font.pixelSize, root.textColor)
+        const requests = Markdown.mathRequests(spans)
+        const tableStamp = timingProbe ? timingProbe.start() : 0
+        const table = mathRenderer.table(requests, editor.font.pixelSize, root.textColor)
+        if (timingProbe) timingProbe.finish("mathRenderer.table", text.length, requests.length, tableStamp)
         for (const span of spans) {
             if (!(((span.display ? "D" : "I") + span.tex) in table)) { mathRenderer.revision; break }
         }
-        const markup = Markdown.forQt(text, table, editor.mathHeld)
+        const markup = forQt(text, table, editor.mathHeld)
         if (mathRenderer.tracing) {
             let states = ""
             for (const span of spans) {
@@ -60,7 +92,14 @@ Column {
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
                     // Last image shown at each formula position while this block streams.
                     property var mathHeld: ({})
-                    text: part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText) : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
+                    readonly property string timingKind: "proseText.setText"
+                    property string lastAssignedText: ""
+                    property int timingEpoch: 0
+                    property int pendingStamp: 0
+                    readonly property var measuredText: root.timingProbe ? ({value: part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText) : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text}) : null
+                    text: root.timingProbe ? "" : part.modelData.html !== undefined ? root.prepared(part.modelData.html, proseText) : root.markdown ? root.markup(part.modelData.text, proseText) : part.modelData.text
+                    onMeasuredTextChanged: if (measuredText) root.assignText(proseText, measuredText.value)
+                    Component.onCompleted: if (measuredText && !timingEpoch) root.assignText(proseText, measuredText.value)
                     color: root.textColor
                     wrapMode: TextEdit.Wrap; textFormat: part.modelData.html !== undefined ? TextEdit.RichText : root.markdown ? TextEdit.MarkdownText : TextEdit.PlainText
                     font.pixelSize: Theme.font(13, visible, root.selectionController)
@@ -103,7 +142,15 @@ Column {
                         id: codeText; objectName: "codeBlock_" + part.index
                         readonly property var syntaxColors: codeColors
                         x: 14; y: 42; width: parent.width - 28
-                        text: part.modelData.text; color: Theme.ink
+                        readonly property string timingKind: "codeText.setText"
+                        property string lastAssignedText: ""
+                    property int timingEpoch: 0
+                    property int pendingStamp: 0
+                    readonly property var measuredText: root.timingProbe ? ({value: part.modelData.text}) : null
+                    text: root.timingProbe ? "" : part.modelData.text
+                    onMeasuredTextChanged: if (measuredText) root.assignText(codeText, measuredText.value)
+                    Component.onCompleted: if (measuredText && !timingEpoch) root.assignText(codeText, measuredText.value)
+                        color: Theme.ink
                         wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText
                         font.family: "Consolas"; font.pixelSize: Theme.font(12, visible, root.selectionController)
                         SyntaxHighlighter {

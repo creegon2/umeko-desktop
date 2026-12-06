@@ -1,4 +1,5 @@
 """Bounded, debounced syntax colors on native QTextDocuments; never HTML rewriting."""
+from .stream_timing import timed as _timed, document_size as _size
 from bisect import bisect_right
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -165,6 +166,7 @@ class SpanHighlighter(QSyntaxHighlighter):
         super().__init__(parent)
         self.lines, self.formats, self.valid = {}, {}, False
 
+    @_timed("SyntaxHighlighter.highlightBlock", lambda self, text: (len(text), 1))
     def highlightBlock(self, text):
         if not self.valid: return
         for start, length, group in self.lines.get(self.currentBlock().blockNumber(), []):
@@ -278,6 +280,7 @@ class SyntaxHighlighter(QObject):
     dark = Property(bool, get_dark, set_dark, notify=changed)
     status = Property(str, lambda self: self._status, notify=changed)
 
+    @_timed("SyntaxHighlighter.prepare", lambda self: _size(self._doc))
     def _prepare(self):
         if not self._enabled or self._doc is None: return
         if self._doc.characterCount() > MAX_CHARS + 1 or self._language not in LANGUAGES:
@@ -290,6 +293,7 @@ class SyntaxHighlighter(QObject):
             if self._attempts < 4: self.timer.start(400)
             else: self.accept(self._ticket(), Tokens({}))
 
+    @_timed("SyntaxHighlighter.accept", lambda self, *a: _size(self._doc))
     def accept(self, generation, result):
         if generation != self._ticket() or not self._enabled or self._doc is None: return
         if not result.count:

@@ -128,6 +128,9 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    from app.stream_timing import QmlStreamTiming
+    stream_timing = QmlStreamTiming(engine)
+    engine.rootContext().setContextProperty("streamTiming", stream_timing)
     from app.math_render import shared as math_renderer
     formulas = math_renderer()
     engine.rootContext().setContextProperty("mathRenderer", formulas)
@@ -262,6 +265,9 @@ if __name__ == "__main__":
         diagnostic("NODE_EXECUTABLE:" + node_executable())
         if hasattr(controller, "_system_tray"):
             diagnostic("TRAY_ICON_READY:" + str(int(not controller._system_tray.tray.icon().pixmap(32,32).isNull())))
+    if "--smoke" in sys.argv and os.environ.get("UMEKO_STREAM_TIMING_SMOKE"):
+        from app.stream_timing import attach_smoke
+        attach_smoke(engine, Path(__file__).resolve().parent / "app" / "qml")
     smoke_finish = os.environ.get('UMEKO_SMOKE_FINISH_FILE', '') if preview_url and '--smoke' in sys.argv else ''
     if "--snapshot" in sys.argv and not smoke_finish:
         output = sys.argv[sys.argv.index("--snapshot") + 1]

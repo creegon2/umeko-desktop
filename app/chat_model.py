@@ -1,4 +1,5 @@
 """Stable message rows: streaming updates never reset the conversation list."""
+from .stream_timing import enabled as _profile, record as _record, tail_size as _tail_size, perf_counter as _clock
 import copy
 import json
 import re
@@ -636,11 +637,17 @@ class ChatModel(QAbstractListModel):
             return self.message(index.row())
 
     def update(self, messages, dirty_from=None, preparing_tools=()):
+        if _profile:
+            profile_at = _clock()
+            requested_dirty = dirty_from
+            partial = False
         source = messages
         first = start = 0
         preparing_index = next((index for index in range(len(source) - 1, -1, -1)
                                 if source[index].get('role') == 'assistant' and not source[index].get('customType')), None) if preparing_tools else None
         if dirty_from is not None and self._source is source and self._source_starts and len(source) >= self._source_count:
+            if _profile:
+                partial = True
             dirty_from = min(index for index in (dirty_from, self._preparing_index, preparing_index) if index is not None)
             # An appended terminal transition belongs to the event's first row,
             # even if ordinary conversation now separates those transitions.
@@ -709,6 +716,10 @@ class ChatModel(QAbstractListModel):
             self.endRemoveRows()
         if questions_dirty:
             self._refresh_questions()
+        if _profile:
+            _record("ChatModel.update", profile_at, _tail_size(source), len(source),
+                    dirty=-1 if requested_dirty is None else requested_dirty, projected=start,
+                    visible=self.rowCount(), partial=int(partial), fragments=len(messages))
 
     def _refresh_questions(self):
         questions = []

@@ -1,4 +1,5 @@
 """Session-bound presentation state for non-main native conversations."""
+from .stream_timing import conversation as _profile_conversation
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -122,6 +123,7 @@ class ConversationState(QObject):
         url = path if web else QUrl.fromLocalFile(path).toString()
         return bool(self.attach(json.dumps([url])))
 
+    @_profile_conversation
     def update(self, messages):
         self._live_messages = messages
         if self.bounded_history:

@@ -1,4 +1,5 @@
 """Proportional paragraph spacing for Quick TextEdit prose, including Markdown."""
+from .stream_timing import timed as _timed, document_size as _size
 from PySide6.QtCore import QObject, Property, QSizeF, Qt, Signal
 from PySide6.QtGui import QFontMetricsF, QTextBlockFormat, QTextCursor, QTextFormat
 from .math_render import formula_key
@@ -71,6 +72,7 @@ class TextSpacing(QObject):
             self._applying = False
 
 
+@_timed("apply_spacing", lambda document, *a, **kw: _size(document))
 def apply_spacing(document, factor, width=0.0):
     block = document.begin()
     cursor = QTextCursor(document)

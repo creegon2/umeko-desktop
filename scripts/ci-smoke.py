@@ -1,6 +1,7 @@
 """Verify the frozen GUI and bundled Pi on the current build platform."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import argparse
 import json
@@ -282,6 +283,12 @@ def main():
     verify_update_downloader(node, resources, environment)
     diagnostic.unlink(missing_ok=True)
     stacks.unlink(missing_ok=True)
+    timings = report_dir / "stream-timings.csv"
+    timing_smoke = sys.platform == "win32" and not args.preview
+    if timing_smoke:
+        timings.unlink(missing_ok=True)
+        environment["UMEKO_STREAM_TIMINGS"] = str(timings)
+        environment["UMEKO_STREAM_TIMING_SMOKE"] = "1"
     output_log = report_dir / "application-output.log"
     try:
         result = run_logged([str(executable), "--smoke", "--snapshot", str(screenshot)],
@@ -300,6 +307,29 @@ def main():
     expected += ["NODE_EXECUTABLE:" + selected, "TRAY_ICON_READY:1", "EXIT:0"]
     if result.returncode or lines != expected or not selected or Path(selected).resolve() != node.resolve():
         raise RuntimeError("Frozen GUI startup failed: " + log + gui_output[-2000:])
+    if timing_smoke:
+        environment.pop("UMEKO_STREAM_TIMINGS")
+        environment.pop("UMEKO_STREAM_TIMING_SMOKE")
+        with timings.open(newline="", encoding="utf-8") as source:
+            reader = csv.DictReader(source)
+            rows = list(reader)
+        required = {"step", "tid", "size", "count", "start", "end", "origin", "scope",
+                    "input", "rebuilt", "signals", "dirty_from", "projection_start", "visible_rows",
+                    "partial", "fragment_count", "message_index", "block_index", "document_blocks"}
+        steps = {row["step"] for row in rows}
+        if not required.issubset(reader.fieldnames or []) or any(None in row.values() for row in rows):
+            raise RuntimeError("Rendering timing fields are incomplete")
+        expected_steps = {"Markdown.blocks", "Markdown.mathSpans", "Markdown.forQt",
+                          "mathRenderer.table", "proseText.setText", "codeText.setText", "apply_spacing"}
+        if expected_steps - steps:
+            raise RuntimeError("Rendering timing stages are missing: " + str(sorted(expected_steps - steps)))
+        if any(not 0 <= float(row["end"]) - float(row["start"]) < 1 for row in rows):
+            raise RuntimeError("Rendering timing crossed the idle threshold")
+        same = [row for row in rows if row["input"] == "same_input" and row["step"] == "proseText.setText"]
+        if not same:
+            raise RuntimeError("Stable prose did not exercise the same-input setter")
+        print("Timing rows:", len(rows), "same-input prose:", len(same),
+              "rebuilds:", sum(int(row["rebuilt"]) for row in same), flush=True)
     if sys.platform == 'win32' and not args.preview:
         verify_windows_preview(executable, environment, report_dir)
     if not screenshot.is_file() or screenshot.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
