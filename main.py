@@ -280,7 +280,11 @@ if __name__ == "__main__":
             attach(app, controller, Path(os.environ["UMEKO_SHELL_SMOKE_DIRECTORY"]), engine.rootObjects()[0])
         else:
             QTimer.singleShot(5500 if preview_url else 1500, app.quit)
+    from app import subagent_measurement
+    measurement = subagent_measurement.attach(engine.rootObjects()[0])
     result = app.exec()
+    if measurement is not None:
+        measurement.save()
     diagnostic("EXIT:" + str(result))
     import shiboken6
     shiboken6.delete(engine)

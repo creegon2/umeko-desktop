@@ -2,6 +2,7 @@ import QtQuick
 
 Rectangle {
     id: root
+    Component.onCompleted: backend.subagents.recordDelegate("tile")
     property var agent: ({})
     property bool showStatus: false
     readonly property string displayName: (agent.name || I18n.t("子代理")) + (agent.resumeCall ? " · " + I18n.t("继续子代理") : "")

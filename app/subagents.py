@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
+from . import subagent_measurement as probes
 
 from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
@@ -75,7 +76,7 @@ class Subagents(QObject):
         self._change_timer.setSingleShot(True)
         self._change_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._change_timer.setInterval(16)
-        self._change_timer.timeout.connect(self._emit_changed)
+        self._change_timer.timeout.connect(probes.timed("timer_emit_changed")(self._emit_changed))
         self._stream = QTimer(self)
         self._stream.setSingleShot(True)
         self._stream.setInterval(32)
@@ -97,6 +98,7 @@ class Subagents(QObject):
         self.selectedChanged.connect(self._refresh_presentation_state)
         self._update_roster()
 
+    @probes.timed('refresh_presentation_state')
     def _refresh_presentation_state(self):
         busy = self._published_selection.get("status") in ACTIVE or bool(self.presentation.status)
         if self.presentation.busy_value != busy:
@@ -128,6 +130,7 @@ class Subagents(QObject):
         else:
             self._refresh_model_selection()
 
+    @probes.timed('characters_changed')
     def _characters_changed(self):
         if self._closed:
             return
@@ -202,14 +205,17 @@ class Subagents(QObject):
 
     @Property("QVariantList", notify=changed)
     def agents(self):
+        probes.mark('agents')
         return list(self._projection(self.controller._view).values())
 
     @Property("QVariantList", notify=changed)
     def activeAgents(self):
+        probes.mark('activeAgents')
         return [row for row in self.agents if row["active"]]
 
     @Property(int, notify=activeCountChanged)
     def activeCount(self):
+        probes.mark('activeCount')
         return self._active_roster.rowCount()
 
     @Property(QObject, constant=True)
@@ -385,6 +391,10 @@ class Subagents(QObject):
         self.closeView()
         self.sync(self.controller._view)
         self._notify_changed(immediate=True)
+
+    @Slot(str)
+    def recordDelegate(self, component):
+        probes.mark("delegate:" + component)
 
     @Slot(str)
     def open(self, agent_id):
