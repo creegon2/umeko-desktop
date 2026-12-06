@@ -1,6 +1,7 @@
 import copy
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 
 from app.chat_model import ChatModel
 from app.pi_sessions import SessionState
@@ -46,6 +48,36 @@ class SubagentPaneTests(unittest.TestCase):
         self.hub.close()
         self.directory.cleanup()
 
+    def test_continuous_progress_does_not_restart_notification_timer(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(self.hub.agents[0]["activity"]))
+        end = time.monotonic() + .095
+        index = 0
+        while time.monotonic() < end:
+            index += 1
+            self.hub.merge(record, {"id": "child", "activity": index})
+            # 连续送进度；持续重置的定时器会在循环内一直不触发。
+            QTest.qWait(2)
+        self.assertGreaterEqual(len(updates), 2)
+        self.assertEqual(self.hub._change_timer.interval(), 16)
+        QTest.qWait(35)
+        self.assertEqual(updates[-1], index)
+
+    def test_status_flushes_pending_progress_synchronously(self):
+        record = self.host._view
+        self.hub.merge(record, {"id": "child", "status": "running"})
+        updates = []
+        self.hub.changed.connect(lambda: updates.append(self.hub.agents[0].copy()))
+        self.hub.merge(record, {"id": "child", "activity": "最新进度"})
+        self.host.changed.emit()
+        self.assertEqual(updates, [])
+        self.hub.merge(record, {"id": "child", "status": "completed"})
+        self.assertEqual([(row["status"], row["activity"]) for row in updates], [("completed", "最新进度")])
+        QTest.qWait(35)
+        self.assertEqual(len(updates), 1)
+
     def test_file_watermark_replays_live_prefix_and_deltas_once(self):
         import json
         record = self.host._view
@@ -68,6 +100,41 @@ class SubagentPaneTests(unittest.TestCase):
         self.assertEqual([m['text'] for m in self.hub.messages],['task','prefix suffix'])
         self.assertEqual(self.hub.messageCount,2)
         self.assertFalse(record.messages)
+
+    def test_roster_updates_existing_name_when_avatar_is_reused(self):
+        from PySide6.QtCore import QPersistentModelIndex
+
+        record = self.host._view
+        self.hub.merge(record, {"id": "one", "status": "running", "avatarSlot": 0})
+        roster = self.hub.activeModel.sourceModel()
+        old_index = QPersistentModelIndex(roster.index(0, 0))
+        entry = self.hub.rowForId("one")
+        updated = []
+        counts = []
+        roster.dataChanged.connect(lambda first, last, _: updated.append((first.row(), last.row())))
+        self.hub.activeCountChanged.connect(lambda: counts.append(self.hub.activeCount))
+        self.hub.merge(record, {"id": "two", "status": "running", "avatarSlot": 0})
+        self.assertEqual(updated, [(0, 0)])
+        self.assertIs(entry, self.hub.rowForId("one"))
+        self.assertTrue(old_index.isValid())
+        self.assertEqual(entry.fields["name"], self.host.characterNames[0] + " · 1")
+        self.assertEqual(self.hub.rowForId("two").fields["name"], self.host.characterNames[0] + " · 2")
+        self.assertEqual(counts, [2])
+
+        updated.clear()
+        self.hub.merge(record, {"id": "two", "activity": "继续读文件"})
+        QTest.qWait(35)
+        self.assertEqual(updated, [(1, 1)])
+        self.assertEqual(counts, [2])
+        self.hub.merge(record, {"id": "one", "status": "completed"})
+        self.assertEqual(counts, [2, 1])
+        self.assertIs(self.hub.firstActive, self.hub.rowForId("two"))
+
+        self.host._view = SessionState(id="other")
+        self.host.viewChanged.emit()
+        self.assertFalse(old_index.isValid())
+        self.assertIsNone(self.hub.rowForId("one"))
+        self.assertEqual(counts, [2, 1, 0])
 
     def test_live_child_failure_keeps_request_details_with_partial_or_empty_output(self):
         failure = 'Provider failed [Umeko:12345678-1234-1234-1234-123456789abc]'

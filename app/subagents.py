@@ -7,11 +7,12 @@ from concurrent.futures import ThreadPoolExecutor
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
 
 from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
 from .conversation_state import ConversationState
+from .subagent_roster import ENTRY_ROLE, ActiveSubagentRoster, SubagentRoster
 from .transcripts import preview, tool_view
 
 
@@ -22,6 +23,10 @@ NAMES = ("烧盐柠檬", "小鞠知花", "温水佳树", "志喜屋梦子")
 
 class Subagents(QObject):
     changed = Signal()
+    activeCountChanged = Signal()
+    firstActiveChanged = Signal()
+    selectedChanged = Signal()
+    rosterMembershipChanged = Signal(str)
     contextChanged = Signal()
     requested = Signal()
     messageSent = Signal(str)
@@ -53,8 +58,20 @@ class Subagents(QObject):
         self._queues = {}
         self._retry = {}
         self._projection_cache = {}
+        self._roster = SubagentRoster(self)
+        self._roster.membershipChanged.connect(self.rosterMembershipChanged)
+        self._active_roster = ActiveSubagentRoster(self._roster, self)
+        self._roster_dirty = set()
+        self._roster_needs_sync = True
+        self._character_names = tuple(controller.characterNames)
+        self._published_selection = {}
         self._deferred = {}
         self._closed = False
+        self._change_timer = QTimer(self)
+        self._change_timer.setSingleShot(True)
+        self._change_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._change_timer.setInterval(16)
+        self._change_timer.timeout.connect(self._emit_changed)
         self._stream = QTimer(self)
         self._stream.setSingleShot(True)
         self._stream.setInterval(32)
@@ -79,9 +96,47 @@ class Subagents(QObject):
         self.presentation.busy_value = self.selected.get("status") in ACTIVE or bool(self.presentation.status)
         self.presentation.chatChanged.emit()
 
-    def _characters_changed(self):
-        self._projection_cache.clear()
+    def _notify_changed(self, *, immediate=False):
+        if immediate:
+            self._change_timer.stop()
+            self._emit_changed()
+        elif not self._change_timer.isActive():
+            self._change_timer.start()
+
+    def _emit_changed(self):
+        self._update_roster()
+        selection = self.selected
+        if self._published_selection != selection:
+            self._published_selection = selection
+            self.selectedChanged.emit()
         self.changed.emit()
+
+    def _characters_changed(self):
+        names = tuple(self.controller.characterNames)
+        if self._character_names != names:
+            self._character_names = names
+            self._projection_cache.clear()
+            self._roster_needs_sync = True
+        self._notify_changed()
+
+    def _update_roster(self):
+        previous_count = self.activeCount
+        previous_first = self.firstActive
+        record = self.controller._view
+        if self._roster_needs_sync:
+            self._roster.sync(self._projection(record))
+        else:
+            for identifier in self._roster_dirty:
+                entry = self._roster.entry(identifier)
+                row = record.subagents[identifier]
+                self._roster.update_entry(identifier, dict(row, name=entry.fields["name"],
+                    avatar=entry.fields["avatar"], active=row.get("status") in ACTIVE))
+        self._roster_dirty.clear()
+        self._roster_needs_sync = False
+        if previous_count != self.activeCount:
+            self.activeCountChanged.emit()
+        if previous_first is not self.firstActive:
+            self.firstActiveChanged.emit()
 
     def _rows(self, record):
         if not record.subagents:
@@ -106,7 +161,7 @@ class Subagents(QObject):
         projected = {}
         for row in rows.values():
             index = slot(row); counts[index] += 1
-            name = (row.get("profileName") or self.controller.characterNames[index]) + (f" · {counts[index]}" if totals[index] > 1 else "")
+            name = (row.get("profileName") or self._character_names[index]) + (f" · {counts[index]}" if totals[index] > 1 else "")
             projected[row["id"]] = dict(row, avatar=AVATARS[index], name=name, active=row.get("status") in ACTIVE)
         self._projection_cache[record.key] = (len(rows), projected)
         return projected
@@ -119,9 +174,21 @@ class Subagents(QObject):
     def activeAgents(self):
         return [row for row in self.agents if row["active"]]
 
-    @Property(int, notify=changed)
+    @Property(int, notify=activeCountChanged)
     def activeCount(self):
-        return len(self.activeAgents)
+        return self._active_roster.rowCount()
+
+    @Property(QObject, constant=True)
+    def activeModel(self):
+        return self._active_roster
+
+    @Property(QObject, notify=firstActiveChanged)
+    def firstActive(self):
+        return self._active_roster.data(self._active_roster.index(0, 0), ENTRY_ROLE)
+
+    @Slot(str, result=QObject)
+    def rowForId(self, identifier):
+        return self._roster.entry(identifier)
 
     @Property(QObject, constant=True)
     def conversation(self):
@@ -152,8 +219,10 @@ class Subagents(QObject):
         script = (self.controller.root / "app/qml/markdown.js").read_text(encoding="utf-8")
         self.controller._copy_chat(lambda: selected_text(script, snapshot, overlay, selection["anchor"], selection["cursor"], selection.get("expanded", {})))
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=selectedChanged)
     def selected(self):
+        if self.owner is self.controller._view and (entry := self._roster.entry(self.selected_id)):
+            return entry.fields
         return self._projection(self.owner).get(self.selected_id, {}) if self.owner else {}
 
     @Property("QVariantMap", notify=changed)
@@ -241,13 +310,18 @@ class Subagents(QObject):
         record.subagents_active = any(r.get("status") in ACTIVE for r in rows.values())
         signature = lambda value: tuple(value.get(key) for key in
             ("status", "outputFile", "avatarSlot", "modelAlias", "modelEffort"))
-        if signature(old) != signature(current) and record.id:
+        signature_changed = signature(old) != signature(current)
+        if signature_changed and record.id:
             # Persist compact pointers, not partial messages or large results.
             compact = [{k: v for k, v in r.items() if k not in ("result", "error", "activity")} for r in rows.values()]
             self.controller.store.data["sessionMeta"].setdefault(record.id, {})["subagents"] = compact
             self._save.start()
         if record is self.controller._view:
-            self.changed.emit()
+            if signature_changed or old.get("profileName") != current.get("profileName"):
+                self._roster_needs_sync = True
+            elif old != current:
+                self._roster_dirty.add(row["id"])
+            self._notify_changed(immediate=signature_changed)
 
     def sync(self, record):
         for message in record.messages:
@@ -259,9 +333,10 @@ class Subagents(QObject):
 
     @Slot()
     def _view_changed(self):
+        self._roster_needs_sync = True
         self.closeView()
         self.sync(self.controller._view)
-        self.changed.emit()
+        self._notify_changed(immediate=True)
 
     @Slot(str)
     def open(self, agent_id):
@@ -275,7 +350,7 @@ class Subagents(QObject):
         self.presentation.switch_to(record.key + "/" + agent_id)
         self.model = self.presentation.model
         self.error, self.loading, self.truncated = "", True, False
-        self.changed.emit()
+        self._notify_changed(immediate=True)
         self.queueChanged.emit()
         self.contextChanged.emit()
         self.requested.emit()
@@ -317,7 +392,7 @@ class Subagents(QObject):
         self.model.update([])
         self.loading = False
         self.error = ""
-        self.changed.emit()
+        self._notify_changed(immediate=True)
         self.contextChanged.emit()
 
     def forget(self, records):
@@ -334,7 +409,7 @@ class Subagents(QObject):
             if value['key'][0] in keys: self._pending.pop(identifier)
         # At most three detached child previews; drop plaintext on deletion.
         self._history_cache.clear()
-        self.changed.emit()
+        self._notify_changed(immediate=True)
         self.queueChanged.emit()
 
     def _command(self, record, command):
