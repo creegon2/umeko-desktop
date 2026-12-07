@@ -739,3 +739,14 @@ test('cleanup does not follow directory links at runtime copies or deletion mark
   assert.ok((await fs.lstat(marked)).isSymbolicLink());
   assert.equal(await fs.readFile(path.join(f.backup,exe),'utf8'),'old app');
 });
+
+test('a failed install of the version now running no longer keeps its package',async t=>{
+  const f=await cleanup113Fixture(t), directory=path.join(path.dirname(f.job.cache),randomUUID().replaceAll('-',''));
+  await fs.mkdir(path.join(directory,'installer-runtime'),{recursive:true});
+  // The same package failed once before the successful installation.
+  await fs.writeFile(path.join(directory,'job.json'),JSON.stringify({...f.job,cache:directory}));
+  await f.run();
+  for(const item of [f.job.archive,f.backup,f.job.cache,path.join(directory,'installer-runtime')])assert.equal(await present(item),false,item);
+  await fs.access(path.join(directory,'job.json'));
+  assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
+});

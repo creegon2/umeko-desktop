@@ -146,9 +146,12 @@ export async function cleanupStartup(context, options={}) {
         if(live || !noNewer(job.version,info.version) ||
             job.edition && job.edition!==info.edition || job.repo && context.repo && job.repo!==context.repo ||
             !result && await lastActivity(directory)>=staleCutoff) {
-          for(const value of [directory,job.archive,job.stage,result?.backup])if(value)protectedPaths.push(await canonical(value));
-          // A failed job keeps its receipt and log, not the copied application.
-          if(!result && !live)runtimes.push(directory);
+          // A failed job keeps its receipt and log, not the copied application. Its
+          // package stays for a retry only while it is newer than this version.
+          const failed=!result && !live;
+          for(const value of [directory,failed && noNewer(job.version,info.version)?null:job.archive,failed?null:job.stage,result?.backup])
+            if(value)protectedPaths.push(await canonical(value));
+          if(failed)runtimes.push(directory);
           continue;
         }
         if(result && (!result.installDir || await canonical(result.installDir)!==install || result.version!==job.version)) {
