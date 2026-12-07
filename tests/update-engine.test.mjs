@@ -575,7 +575,10 @@ test('cleanup bounds installer caches while retaining active jobs and recent fai
   }
   await f.run();
   for(const kind of ['successful','abandoned'])assert.equal(await fs.stat(locations[kind]).then(()=>true,()=>false),false,kind);
-  for(const kind of ['recent','active','other-install'])assert.equal(await fs.readFile(path.join(locations[kind],'installer-runtime'),'utf8'),'copied app',kind);
+  for(const kind of ['active','other-install'])assert.equal(await fs.readFile(path.join(locations[kind],'installer-runtime'),'utf8'),'copied app',kind);
+  // A recent failure keeps its receipt for diagnosis; the copied application is reclaimed.
+  await fs.access(path.join(locations.recent,'job.json'));
+  assert.equal(await fs.stat(path.join(locations.recent,'installer-runtime')).then(()=>true,()=>false),false);
 });
 
 test('cleanup preserves a live installer even after replacement completed',async t=>{
@@ -640,4 +643,99 @@ test('cleanup retains recent or active temporary download jobs and reclaims aban
   await f.run();
   await fs.access(path.join(locations.recent,'job.json'));await fs.access(path.join(locations.active,'job.json'));
   await assert.rejects(fs.stat(locations.abandoned),{code:'ENOENT'});
+});
+
+const present=file=>fs.lstat(file).then(()=>true,()=>false);
+async function startupCleanup(context) {
+  const contextFile=path.join(path.dirname(context.updatesDir),'cleanup-context.json');
+  await fs.writeFile(contextFile,JSON.stringify(context));
+  const worker=spawn(process.execPath,[fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),'cleanup-startup',contextFile],{windowsHide:true});
+  let output='';worker.stderr.on('data',chunk=>output+=chunk);worker.stdout.on('data',chunk=>output+=chunk);
+  const [code]=await once(worker,'exit');assert.equal(code,0,output);
+  return output.split('\n').filter(Boolean).map(line=>JSON.parse(line));
+}
+
+test('startup cleanup waits for the exiting installer and removes its batch in the same start',async t=>{
+  const {job,jobFile,backup,context,base}=await cleanupFixture(t);
+  const neighbour=path.join(base,'Umeko-0.2.9');await fs.mkdir(neighbour);await fs.writeFile(path.join(neighbour,exe),'unpacked by the user');
+  // The installer still runs for a moment after it starts the new version.
+  const installer=spawn(process.execPath,['-e','setTimeout(()=>{},1500)'],{windowsHide:true});
+  t.after(()=>installer.kill());
+  await fs.writeFile(jobFile+'.ready',JSON.stringify({pid:installer.pid}));
+  const logs=await startupCleanup(context);
+  assert.ok(logs.some(entry=>entry.kind==='waited' && entry.pid===installer.pid && entry.exited===true),JSON.stringify(logs));
+  for(const item of [backup,job.archive,job.cache])assert.equal(await present(item),false,item);
+  assert.equal(await fs.readFile(job.executable,'utf8'),'current');
+  assert.equal(await fs.readFile(path.join(job.profileDir,'settings.json'),'utf8'),'user data');
+  assert.equal(await fs.readFile(path.join(neighbour,exe),'utf8'),'unpacked by the user');
+});
+
+test('startup cleanup keeps the batch when the installer outlives the wait',async t=>{
+  const {jobFile,backup,context}=await cleanupFixture(t);
+  await fs.writeFile(jobFile+'.ready',JSON.stringify({pid:process.pid}));
+  const logs=[];
+  await cleanupStartup(context,{cutoff:Date.now()+1,installerWait:50,log:entry=>logs.push(entry),waitForExit:async()=>false});
+  assert.ok(logs.some(entry=>entry.kind==='waited' && entry.exited===false));
+  assert.equal(await fs.readFile(path.join(backup,exe),'utf8'),'rollback');
+  await fs.access(jobFile+'.result');
+});
+
+test('a backup whose deletion stopped at a busy file is finished on the next start',async t=>{
+  const {job,jobFile,backup,context}=await cleanupFixture(t);
+  const busy=path.join(backup,'runtime','locked.dll');
+  await fs.mkdir(path.dirname(busy));await fs.writeFile(busy,'loaded');
+  const marker=path.join(path.dirname(backup),'.'+path.basename(backup)+'.deleting');
+  const first=await cleanupStartup(context,{cutoff:Date.now()+1,log:()=>{},remove:async file=>{
+    if(file!==backup)return fs.rm(file,{recursive:true,force:true});
+    // Recursive deletion removed the metadata before it reached the busy file.
+    await fs.rm(path.join(backup,'build-info.json'));await fs.rm(path.join(backup,exe));
+    throw Object.assign(Error('file in use'),{code:'EBUSY'});
+  }});
+  assert.ok(first.failed.includes(backup));
+  assert.equal(await present(path.join(backup,'build-info.json')),false);
+  assert.ok(await present(marker));await fs.access(jobFile+'.result');
+  const second=await cleanupStartup(context,{cutoff:Date.now()+1,log:()=>{}});
+  assert.deepEqual(second.failed,[]);
+  for(const item of [backup,marker,job.cache])assert.equal(await present(item),false,item);
+  assert.equal(await fs.readFile(job.executable,'utf8'),'current');
+  assert.equal(await fs.readFile(path.join(job.profileDir,'settings.json'),'utf8'),'user data');
+});
+
+test('a failed installer job keeps its receipt and log but not its copied application',async t=>{
+  const f=await cleanup113Fixture(t), root=path.dirname(f.job.cache), locations={};
+  for(const kind of ['failed','running']) {
+    const directory=path.join(root,randomUUID().replaceAll('-',''));locations[kind]=directory;
+    const runtime=path.join(directory,'installer-runtime','_internal');
+    await fs.mkdir(runtime,{recursive:true});await fs.writeFile(path.join(runtime,'python312.dll'),'copied app');
+    const job={...f.job,cache:directory,version:'v0.4.0'};
+    await fs.writeFile(path.join(directory,'job.json'),JSON.stringify(job));
+    await fs.writeFile(path.join(directory,'job.json.log'),'{"state":"error"}\n');
+    if(kind==='running')await fs.writeFile(path.join(directory,'job.json.ready'),JSON.stringify({pid:process.pid}));
+  }
+  await fs.writeFile(path.join(f.job.profileDir,'sessions.json'),'user data');
+  await f.run();
+  assert.equal(await present(path.join(locations.failed,'installer-runtime')),false);
+  for(const name of ['job.json','job.json.log'])await fs.access(path.join(locations.failed,name));
+  assert.equal(await fs.readFile(path.join(locations.running,'installer-runtime','_internal','python312.dll'),'utf8'),'copied app');
+  assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
+  assert.equal(await fs.readFile(path.join(f.job.profileDir,'sessions.json'),'utf8'),'user data');
+});
+
+test('cleanup does not follow directory links at runtime copies or deletion markers',async t=>{
+  const f=await cleanup113Fixture(t), outside=path.join(f.base,'outside');
+  await fs.mkdir(outside);await fs.writeFile(path.join(outside,'settings.json'),'keep');
+  const directory=path.join(path.dirname(f.job.cache),randomUUID().replaceAll('-',''));
+  await fs.mkdir(directory);await fs.writeFile(path.join(directory,'job.json'),JSON.stringify({...f.job,cache:directory}));
+  const link=process.platform==='win32'?'junction':'dir';
+  await fs.symlink(outside,path.join(directory,'installer-runtime'),link);
+  // A marked backup that is itself a link, and a marker name that is a link.
+  const marked=f.job.installDir+'.previous-'+randomUUID();
+  await fs.symlink(outside,marked,link);
+  await fs.writeFile(path.join(f.base,'.'+path.basename(marked)+'.deleting'),'');
+  await fs.symlink(outside,path.join(f.base,'.'+path.basename(f.backup)+'.deleting'),link);
+  await f.run();
+  assert.equal(await fs.readFile(path.join(outside,'settings.json'),'utf8'),'keep');
+  assert.ok((await fs.lstat(path.join(directory,'installer-runtime'))).isSymbolicLink());
+  assert.ok((await fs.lstat(marked)).isSymbolicLink());
+  assert.equal(await fs.readFile(path.join(f.backup,exe),'utf8'),'old app');
 });

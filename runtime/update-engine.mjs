@@ -745,6 +745,27 @@ async function installWithGuard(job, jobFile, guard, onBlocked) {
   status('complete','安装完成，点击确定启动新版本。',1,outcome);
 }
 
+// Startup cleanup waits for the installer that launched this version. On Windows
+// the packaged helper waits on a process handle, as the installer does for its
+// parent; elsewhere, or if the helper is unavailable, the PID is polled.
+export async function waitForProcessExit(pid, timeout, context = {}) {
+  const until = Date.now() + timeout;
+  if (process.platform === 'win32' && context.executable && context.updatesDir) {
+    let guard;
+    try {guard = await windowsProcessGuard({helperExe:context.executable,parentPid:pid,installDir:context.installDir},path.join(context.updatesDir,'cleanup-wait.json'));} catch {}
+    if (guard) {
+      try {return await guard.wait(Math.max(0,until-Date.now()));}
+      catch {}
+      finally {await guard.close();}
+    }
+  }
+  for (;;) {
+    try {process.kill(pid,0);} catch (error) {if (error.code === 'ESRCH') return true; if (error.code !== 'EPERM') throw error;}
+    if (Date.now() >= until) return false;
+    await sleep(Math.min(200,Math.max(1,until-Date.now())));
+  }
+}
+
 async function cleanup(job, jobFile) {
   // Older installers still invoke this command. A successful OS spawn alone
   // does not confirm that the new application's UI can start.
@@ -779,7 +800,7 @@ if (import.meta.main) {
     else if (mode === 'prepare') await prepare(job,jobFile);
     else if (mode === 'install') await install(job,jobFile,{onBlocked:flag==='--interactive' ? waitForInstallRetry : undefined});
     else if (mode === 'cleanup') await cleanup(job,jobFile);
-    else if (mode === 'cleanup-startup') await cleanupStartup(job);
+    else if (mode === 'cleanup-startup') await cleanupStartup(job,{waitForExit:(pid,timeout)=>waitForProcessExit(pid,timeout,job)});
     else throw Error('未知更新操作');
     }
   } catch (error) {const detail=error.downloadState || {};status(error.code==='PAUSED'?'paused':'error',detail.message || error.message,detail.progress ?? -1,detail);process.exitCode=error.code==='PAUSED'?0:1;}

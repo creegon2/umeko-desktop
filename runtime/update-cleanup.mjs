@@ -7,6 +7,12 @@ import path from 'node:path';
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const packageName = /^(?:Umeko-\d+\.\d+\.\d+-(?:windows|macos|linux)-(?:x64|arm64)-[a-f0-9]{7,40}|UmekoCpp-v\d+\.\d+\.\d+(?:-minimal)?-(?:windows|macos|linux)-(?:x64|arm64))(?:-\d+)?\.(?:zip|tar(?:-\d+)?\.gz)$/;
 const retention = 7 * 24 * 60 * 60 * 1000;
+// The installer quits right after starting the new version. Velopack waits 60 s
+// on the old process handle before applying; wait as long for its exit.
+const installerExitWait = 60 * 1000;
+// rimraf retries busy Windows files 10 times; the linear 300 ms backoff keeps
+// the total near the 19 s of VS Code's inno-updater (11 x attempt^2 x 50 ms).
+const removeRetries = {maxRetries:10, retryDelay:300};
 const read = async file => JSON.parse(await fs.readFile(file,'utf8'));
 const entries = directory => fs.readdir(directory,{withFileTypes:true}).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
 const inside = (root,file) => {const rel=path.relative(root,file);return rel!=='' && rel!=='..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel);};
@@ -45,7 +51,7 @@ async function canonical(file) {
 }
 
 export async function cleanupStartup(context, options={}) {
-  const remove=options.remove || (file=>fs.rm(file,{recursive:true,force:true,maxRetries:1,retryDelay:300}));
+  const remove=options.remove || (file=>fs.rm(file,{recursive:true,force:true,...removeRetries}));
   const log=options.log || (value=>process.stderr.write(JSON.stringify(value)+'\n'));
   const report={removed:[],failed:[],refused:[]}, cutoff=options.cutoff ?? Date.now();
   const staleCutoff=options.cutoff ?? Date.now()-retention;
@@ -61,26 +67,60 @@ export async function cleanupStartup(context, options={}) {
     const info=await read(path.join(resources,'build-info.json'));
     if(String(info.version).replace(/^v/,'')!==String(context.version).replace(/^v/,''))throw Error('更新清理的启动版本不匹配');
     if(overlaps(install,profile)||overlaps(updates,profile)||overlaps(downloads,profile)||overlaps(updates,install)||overlaps(downloads,install))throw Error('更新清理目录与程序或用户数据重叠');
-    const parent=path.dirname(install), backupName=new RegExp('^'+path.basename(install).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\.previous-'+uuid+'$');
+    const parent=path.dirname(install), installName=path.basename(install).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const backupName=new RegExp('^'+installName+'\\.previous-'+uuid+'$');
+    // A backup is marked before deletion. The marker sits beside the folder, so a
+    // delete stopped by a busy file still leaves a folder the next start finishes.
+    const markerName=new RegExp('^\\.'+installName+'\\.previous-'+uuid+'\\.deleting$');
+    const marker=backup=>path.join(path.dirname(backup),'.'+path.basename(backup)+'.deleting');
+    // The installer quits right after starting this version. Wait for it here, so
+    // the same start can remove the batch it still held.
+    const exited=new Set();
+    if(options.waitForExit) {
+      const waiting=new Set();
+      for(const entry of await entries(updates)) {
+        if(!entry.isDirectory() || !/^[a-f0-9]{32}$/.test(entry.name))continue;
+        const file=path.join(updates,entry.name,'job.json');
+        try {
+          const job=await read(file), result=await read(file+'.result'), ready=await read(file+'.ready');
+          if(await canonical(job.installDir)===install && result.installDir && await canonical(result.installDir)===install && alive(ready.pid))waiting.add(ready.pid);
+        } catch {}
+      }
+      const until=Date.now()+(options.installerWait ?? installerExitWait);
+      for(const pid of waiting) {
+        const started=Date.now();
+        const done=await options.waitForExit(pid,Math.max(0,until-Date.now())).catch(()=>false);
+        if(done)exited.add(pid);
+        log({kind:'waited',pid,exited:done,milliseconds:Date.now()-started});
+      }
+    }
+    const running=pid=>!exited.has(pid) && alive(pid);
     // Share install()'s lock for the entire sweep, including backup/job deletion.
     const lock=path.join(parent,'.'+path.basename(install)+'.update-lock');
     try{await fs.mkdir(lock);installLock=lock;}catch(error){if(error.code==='EEXIST')return report;throw error;}
     const current=await read(path.join(resources,'build-info.json'));
     if(current.version!==info.version || current.edition!==info.edition)return report;
     const protectedPaths=[], handledBackups=new Set();
-    const isProtected=file=>protectedPaths.some(p=>overlaps(p,file));
-    async function erase(file, root, pattern) {
+    const isProtected=(file,owner)=>protectedPaths.some(p=>p!==owner && overlaps(p,file));
+    async function erase(file, root, pattern, {owner, mark}={}) {
       // Normalize parent aliases without following a symlink at the deletion leaf.
       const target=path.join(await canonical(path.dirname(path.resolve(file))),path.basename(file));
-      if(path.dirname(target)!==root || !pattern.test(path.basename(target)) || isProtected(target) || overlaps(target,profile)||overlaps(target,install)) {note('refused',target);return false;}
+      if(path.dirname(target)!==root || !pattern.test(path.basename(target)) || isProtected(target,owner) || overlaps(target,profile)||overlaps(target,install)) {note('refused',target);return false;}
       try {
         const stat=await fs.lstat(target);
         // Refuse directory aliases, including Windows junctions, even inside a trusted namespace.
         if(stat.isSymbolicLink() || path.dirname(await canonical(target))!==root)throw Error('拒绝更新目录之外的路径');
-        await remove(target);note('removed',target);return true;
+        if(mark) {
+          // Exclusive create never writes through an existing link of that name.
+          try{await (await fs.open(marker(target),'wx',0o600)).close();}
+          catch(error){if(error.code!=='EEXIST' || !(await fs.lstat(marker(target))).isFile())throw error;}
+        }
+        await remove(target);note('removed',target);
+        if(mark)await fs.rm(marker(target),{force:true});
+        return true;
       } catch(error) {if(error.code==='ENOENT')return true;note('failed',target,error);return false;}
     }
-    const jobs=[];
+    const jobs=[], runtimes=[];
     for(const entry of await entries(updates)) {
       if(!entry.isDirectory() || !/^[a-f0-9]{32}$/.test(entry.name))continue;
       const directory=path.join(updates,entry.name), file=path.join(directory,'job.json');
@@ -102,10 +142,13 @@ export async function cleanupStartup(context, options={}) {
         }
         let ready;try{ready=await read(file+'.ready');}catch(error){if(error.code!=='ENOENT')throw error;}
         // A completed replacement can still have a live installer holding its helper files.
-        if(alive(job.parentPid) || alive(ready?.pid) || !noNewer(job.version,info.version) ||
+        const live=running(job.parentPid) || running(ready?.pid);
+        if(live || !noNewer(job.version,info.version) ||
             job.edition && job.edition!==info.edition || job.repo && context.repo && job.repo!==context.repo ||
             !result && await lastActivity(directory)>=staleCutoff) {
           for(const value of [directory,job.archive,job.stage,result?.backup])if(value)protectedPaths.push(await canonical(value));
+          // A failed job keeps its receipt and log, not the copied application.
+          if(!result && !live)runtimes.push(directory);
           continue;
         }
         if(result && (!result.installDir || await canonical(result.installDir)!==install || result.version!==job.version)) {
@@ -115,16 +158,26 @@ export async function cleanupStartup(context, options={}) {
         jobs.push({directory,file,job,result});
       } catch(error) {note('failed',directory,error);}
     }
+    for(const directory of runtimes)for(const name of ['installer-runtime','installer-runtime.app'])
+      await erase(path.join(directory,name),directory,/^installer-runtime(?:\.app)?$/,{owner:directory});
     // Old cleaners removed job records but left these uniquely named program backups.
+    const siblingNames=new Set((await entries(parent)).map(entry=>entry.name));
     for(const entry of await entries(parent)) {
-      if(!entry.isDirectory() || !backupName.test(entry.name))continue;
       const backup=path.join(parent,entry.name);
+      if(entry.isFile() && markerName.test(entry.name) && !siblingNames.has(entry.name.slice(1,-'.deleting'.length))) {
+        await erase(backup,parent,markerName);
+        continue;
+      }
+      if(!entry.isDirectory() || !backupName.test(entry.name))continue;
       try {
-        const old=await read(path.join(backup,context.resourceRelative,'build-info.json'));
-        if(!noNewer(old.version,info.version) || old.system!==info.system || old.architecture!==info.architecture || old.edition!==info.edition)continue;
-        await fs.access(path.join(backup,path.relative(install,executable)));
+        // A marked backup was verified before its deletion began.
+        if(!siblingNames.has('.'+entry.name+'.deleting')) {
+          const old=await read(path.join(backup,context.resourceRelative,'build-info.json'));
+          if(!noNewer(old.version,info.version) || old.system!==info.system || old.architecture!==info.architecture || old.edition!==info.edition)continue;
+          await fs.access(path.join(backup,path.relative(install,executable)));
+        }
         handledBackups.add(backup);
-        await erase(backup,parent,backupName);
+        await erase(backup,parent,backupName,{mark:true});
       } catch(error) {note('failed',backup,error);}
     }
     for(const item of jobs) {
