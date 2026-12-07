@@ -7,6 +7,7 @@ import subprocess
 import re
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
@@ -34,19 +35,27 @@ class UpdateNetworkError(ValueError):
     pass
 
 
+def _update_engine(url, proxy):
+    from .pi_runtime import node_executable, node_environment, CREATE_NO_WINDOW
+    from .windows_job import run_managed
+    environment = node_environment(); environment['UMEKO_UPDATE_PROXY'] = proxy
+    response = run_managed([node_executable(), str(Path(__file__).resolve().parents[1]/'runtime/update-engine.mjs'), 'metadata', url],
+        env=environment, capture_output=True, text=True, timeout=70, creationflags=CREATE_NO_WINDOW)
+    value = json.loads(response.stdout)
+    if value.get('state') == 'error':
+        error = UpdateNetworkError(value.get('message') or '更新网络连接失败')
+        error.certificate = bool(value.get('certificate'))
+        raise error
+    return value
+
+
 def _release_metadata(proxy):
     request = urllib.request.Request(RELEASE_API, headers={
         "Accept": "application/vnd.github+json", "User-Agent": "Umeko/" + VERSION,
         "X-GitHub-Api-Version": "2026-03-10",
     })
     if proxy.startswith(('socks5:', 'socks5h:', 'https:')):
-        from .pi_runtime import node_executable, node_environment, CREATE_NO_WINDOW
-        from .windows_job import run_managed
-        environment = node_environment(); environment['UMEKO_UPDATE_PROXY'] = proxy
-        response = run_managed([node_executable(), str(Path(__file__).resolve().parents[1]/'runtime/update-engine.mjs'), 'metadata', RELEASE_API],
-            env=environment, capture_output=True, text=True, timeout=70, creationflags=CREATE_NO_WINDOW)
-        value = json.loads(response.stdout)
-        if value.get('state') == 'error': raise UpdateNetworkError(value.get('message') or '更新网络连接失败')
+        value = _update_engine(RELEASE_API, proxy)
         if value.get('code') != 200: raise urllib.error.HTTPError(RELEASE_API, value.get('code', 0), '', {}, None)
         return value['body'].encode('utf-8')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({'https':proxy} if proxy else {}),
@@ -55,42 +64,172 @@ def _release_metadata(proxy):
         return response.read(2 * 1024 * 1024 + 1)
 
 
+def _latest_release():
+    proxy = system_proxy(RELEASE_API)
+    try:
+        raw = _release_metadata(proxy)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        if not proxy or isinstance(error, urllib.error.HTTPError):
+            raise
+        try:
+            raw = _release_metadata('')
+        except OSError:
+            if isinstance(getattr(error, 'reason', error), ssl.SSLCertVerificationError):
+                raise error
+            raise
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("Oversized release metadata")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
+        raise ValueError("Expected a published stable release")
+    return data
+
+
+# GitHub serves release files from github.com without the REST API quota
+# (60 anonymous requests per hour per IP). Every release publishes SHA256SUMS.txt;
+# the latest-release link first redirects to the tagged file, which names the tag.
+CHECKSUMS_URL = PROJECT_URL + "/releases/latest/download/SHA256SUMS.txt"
+_CHECKSUMS_HOP = re.compile(r"https://github\.com/umeiko/umeko-desktop/releases/download/(v\d+\.\d+\.\d+)/SHA256SUMS\.txt", re.ASCII)
+_RELEASE_HOSTS = ("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+
+
+def _check_release_hop(source, target, hop):
+    parts = urllib.parse.urlsplit(target)
+    if (hop > 4 or parts.scheme != "https" or parts.username or parts.password or parts.port
+            or parts.hostname not in _RELEASE_HOSTS
+            or source == CHECKSUMS_URL and hop == 1 and not _CHECKSUMS_HOP.fullmatch(target)):
+        raise ValueError("Unexpected release file redirect")
+
+
+class _ReleaseFileRedirects(urllib.request.HTTPRedirectHandler):
+    def __init__(self, source):
+        super().__init__()
+        self.source, self.hops, self.location = source, 0, ""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.hops += 1
+        _check_release_hop(self.source, newurl, self.hops)
+        if self.hops == 1: self.location = newurl
+        follow = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if follow is not None: follow.method = req.get_method()
+        return follow
+
+
+def _release_file(url, proxy, size=False):
+    """Return (status, first redirect, body or total size) for one release file."""
+    if proxy.startswith(('socks5:', 'socks5h:', 'https:')):
+        value = _update_engine(url, proxy)
+        return value.get('code'), str(value.get('location') or ''), value.get('size') if size else str(value.get('body', '')).encode('utf-8')
+    redirects = _ReleaseFileRedirects(url)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({'https':proxy} if proxy else {}),
+                                         urllib.request.HTTPSHandler(context=system_tls_context()), redirects)
+    headers = {"User-Agent": "Umeko/" + VERSION}
+    if not size:
+        with opener.open(urllib.request.Request(url, headers=headers), timeout=20) as response:
+            return response.status, redirects.location, response.read(64 * 1024 + 1)
+    with opener.open(urllib.request.Request(url, headers=headers, method="HEAD"), timeout=20) as response:
+        total = response.headers.get("Content-Length")
+        if total is not None:
+            return response.status, redirects.location, int(total) if total.isdigit() else 0
+    redirects = _ReleaseFileRedirects(url)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({'https':proxy} if proxy else {}),
+                                         urllib.request.HTTPSHandler(context=system_tls_context()), redirects)
+    with opener.open(urllib.request.Request(url, headers={**headers, "Range": "bytes=0-0"}), timeout=20) as response:
+        total = re.fullmatch(r"bytes 0-0/(\d+)", response.headers.get("Content-Range") or "", re.ASCII)
+        return response.status, redirects.location, int(total[1]) if total else 0
+
+
+def _on_release_route(url, read):
+    # The same route rule as the API check: direct only after the proxy connection failed.
+    proxy = system_proxy(url)
+    try:
+        return read(proxy)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        if not proxy or isinstance(error, urllib.error.HTTPError):
+            raise
+        return read('')
+
+
+def _checksum_release():
+    status, location, raw = _on_release_route(CHECKSUMS_URL, lambda proxy: _release_file(CHECKSUMS_URL, proxy))
+    match = _CHECKSUMS_HOP.fullmatch(location)
+    if status != 200 or not match or len(raw) > 64 * 1024:
+        raise ValueError("Invalid release checksum file")
+    tag = match[1]
+    assets = []
+    for line in raw.decode("ascii").splitlines():
+        item = re.fullmatch(r"([a-f0-9]{64})\s+([A-Za-z0-9][A-Za-z0-9._-]{0,199})", line, re.ASCII)
+        if not item:
+            raise ValueError("Invalid release checksum line")
+        assets.append({"name": item[2], "digest": "sha256:" + item[1],
+                       "browser_download_url": PROJECT_URL + "/releases/download/" + tag + "/" + urllib.parse.quote(item[2])})
+    return {"tag_name": tag, "draft": False, "prerelease": False, "html_url": PROJECT_URL + "/releases/tag/" + tag,
+            "body": "", "assets": assets}
+
+
+def _release_result(data, asset=None):
+    tag = str(data.get("tag_name", ""))
+    latest = version_key(tag)
+    if not tag:
+        raise ValueError("Missing release tag")
+    url = str(data.get("html_url", ""))
+    if not url.startswith(PROJECT_URL + "/releases/tag/"):
+        url = RELEASES_URL
+    if latest is None:
+        state, message = "unknown", "发现发布版本 " + tag + "，请前往发布页确认。"
+    elif latest > version_key(VERSION):
+        state, message = "available", "发现新版本 " + tag
+    elif latest == version_key(VERSION):
+        state, message = "current", "当前已是最新正式版本。"
+    else:
+        state, message = "ahead", "当前构建版本高于最新正式版（" + tag + "）。"
+    return {"state": state, "message": message, "version": tag, "url": url, "notes": str(data.get("body") or ""),
+            "asset": select_asset(data, PROJECT_URL, platform_target()) if asset is None else asset}
+
+
+def _checksum_result():
+    data = _checksum_release()
+    target = platform_target()
+    # The checksum file has no sizes: the archive is chosen by the same rules first,
+    # and only an available update asks github.com for the archive size.
+    chosen = select_asset({**data, "assets": [{**item, "size": 1} for item in data["assets"]]}, PROJECT_URL, target)
+    if not chosen:
+        raise ValueError("No unique release archive for this platform")
+    result = _release_result(data, {})
+    if result["state"] == "available":
+        status, _, size = _on_release_route(chosen["url"], lambda proxy: _release_file(chosen["url"], proxy, size=True))
+        if status not in (200, 206):
+            raise ValueError("Invalid release archive response")
+        result["asset"] = select_asset({**data, "assets": [{**item, "size": size} for item in data["assets"] if item["name"] == chosen["name"]]},
+                                       PROJECT_URL, target)
+        if not result["asset"]:
+            raise ValueError("Invalid release archive size")
+    return result
+
+
+def _uses_release_files(error):
+    # A rate limit (403/429) or an unreachable API host; a certificate failure keeps its own guidance.
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (403, 429)
+    if isinstance(error, UpdateNetworkError):
+        return not getattr(error, 'certificate', False)
+    if isinstance(error, ssl.SSLCertVerificationError) or isinstance(getattr(error, 'reason', None), ssl.SSLCertVerificationError):
+        return False
+    return isinstance(error, (OSError, subprocess.TimeoutExpired))
+
+
 def fetch_latest_release():
     try:
-        proxy = system_proxy(RELEASE_API)
         try:
-            raw = _release_metadata(proxy)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            if not proxy or isinstance(error, urllib.error.HTTPError):
+            data = _latest_release()
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            if not _uses_release_files(error):
                 raise
             try:
-                raw = _release_metadata('')
-            except OSError:
-                if isinstance(getattr(error, 'reason', error), ssl.SSLCertVerificationError):
-                    raise error
-                raise
-        if len(raw) > 2 * 1024 * 1024:
-            raise ValueError("Oversized release metadata")
-        data = json.loads(raw)
-        if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
-            raise ValueError("Expected a published stable release")
-        tag = str(data.get("tag_name", ""))
-        latest = version_key(tag)
-        if not tag:
-            raise ValueError("Missing release tag")
-        url = str(data.get("html_url", ""))
-        if not url.startswith(PROJECT_URL + "/releases/tag/"):
-            url = RELEASES_URL
-        if latest is None:
-            state, message = "unknown", "发现发布版本 " + tag + "，请前往发布页确认。"
-        elif latest > version_key(VERSION):
-            state, message = "available", "发现新版本 " + tag
-        elif latest == version_key(VERSION):
-            state, message = "current", "当前已是最新正式版本。"
-        else:
-            state, message = "ahead", "当前构建版本高于最新正式版（" + tag + "）。"
-        return {"state": state, "message": message, "version": tag, "url": url, "notes": str(data.get("body") or ""),
-                "asset": select_asset(data, PROJECT_URL, platform_target())}
+                return _checksum_result()
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                raise error from None
+        return _release_result(data)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return {"state": "unpublished", "message": "项目暂未发布正式版本，可前往 GitHub 发布页查看。"}

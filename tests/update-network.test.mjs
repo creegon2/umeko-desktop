@@ -10,7 +10,10 @@ import dns from 'node:dns';
 import os from 'node:os';
 import path from 'node:path';
 import {once} from 'node:events';
-import {updateCertificates, updateRequest, withUpdateRoutes} from '../runtime/update-engine.mjs';
+import {spawnSync} from 'node:child_process';
+import {Readable} from 'node:stream';
+import {fileURLToPath} from 'node:url';
+import {CHECKSUMS_URL, releaseFileHop, releaseMetadata, updateCertificates, updateRequest, withUpdateRoutes} from '../runtime/update-engine.mjs';
 import {classifyPreviewFailure, previewEnvironment, probePreviewNetwork} from '../runtime/preview-network.mjs';
 
 const fixture=new URL('./fixtures/update-tls/',import.meta.url);
@@ -96,6 +99,41 @@ test('proxy/direct failures report route codes without exposing credentials; can
   const signal=new AbortController();signal.abort();const routes=[];
   await assert.rejects(updateRequest(target.url,{signal:signal.signal,onRoute:r=>routes.push(r)}),e=>e.code==='ABORT_ERR');
   assert.deepEqual(routes,[]);
+});
+
+test('every redirect hop is checked before it is followed',async t=>{
+  const target=await endpoint(t), hops=[];
+  const redirector=https.createServer({key:target.key,cert:target.cert},(_req,res)=>{res.writeHead(302,{Location:target.url});res.end();});
+  const start=`https://127.0.0.1:${await listen(t,redirector)}/start`;
+  assert.equal(await body(await updateRequest(start,{proxy:'',onRedirect:(url,hop)=>hops.push([url,hop])})),'verified fixture');
+  assert.deepEqual(hops,[[target.url,1]]);
+  await assert.rejects(updateRequest(start,{proxy:'',onRedirect:()=>{throw Error('fixture rejection');}}),/下载重定向地址无效/);
+  assert.equal(target.requests.length,1);
+});
+test('release file hops stay on GitHub release hosts and the first checksum hop names a stable tag',()=>{
+  const tagged='https://github.com/umeiko/umeko-desktop/releases/download/v0.8.1/SHA256SUMS.txt', asset='https://release-assets.githubusercontent.com/github-production-release-asset/1/a?sig=x';
+  releaseFileHop(CHECKSUMS_URL,tagged,1);releaseFileHop(CHECKSUMS_URL,asset,2);releaseFileHop(tagged,'https://objects.githubusercontent.com/a',1);
+  for(const [url,hop] of [['https://github.com/other/umeko-desktop/releases/download/v0.8.1/SHA256SUMS.txt',1],[tagged.replace('v0.8.1','v0.8.1-rc.1'),1],[asset,1],
+    ['https://example.invalid/a',2],[asset.replace('https:','http:'),2],[asset.replace('https://','https://user@'),2],[asset.replace('.com/','.com:8443/'),2],[asset,5]])
+    assert.throws(()=>releaseFileHop(CHECKSUMS_URL,url,hop),/下载重定向地址无效/,url);
+});
+test('release metadata reads the checksum file and the archive size with the same redirect checks',async()=>{
+  const tagged='https://github.com/umeiko/umeko-desktop/releases/download/v0.8.1/SHA256SUMS.txt', seen=[];
+  const archive='https://github.com/umeiko/umeko-desktop/releases/download/v0.8.1/Umeko-0.8.1-windows-x64-8102ced.zip';
+  const fetch=hops=>async(url,options)=>{
+    seen.push([url,options.headers]);
+    hops.forEach((hop,index)=>options.onRedirect(hop,index+1));
+    return Object.assign(Readable.from([Buffer.from('a'.repeat(64)+'  Umeko-0.8.1-windows-x64-8102ced.zip\n')]),{statusCode:url===archive?206:200,headers:{'content-range':'bytes 0-0/288710384'}});
+  };
+  assert.deepEqual(await releaseMetadata(CHECKSUMS_URL,fetch([tagged,'https://release-assets.githubusercontent.com/s'])),
+    {code:200,location:tagged,body:'a'.repeat(64)+'  Umeko-0.8.1-windows-x64-8102ced.zip\n'});
+  assert.deepEqual(await releaseMetadata(archive,fetch(['https://release-assets.githubusercontent.com/z'])),{code:206,location:'https://release-assets.githubusercontent.com/z',size:288710384});
+  assert.deepEqual(seen.map(([,headers])=>headers),[{},{Range:'bytes=0-0'}]);
+  await assert.rejects(releaseMetadata(CHECKSUMS_URL,fetch(['https://github.com/other/umeko-desktop/releases/download/v0.8.1/SHA256SUMS.txt'])),/下载重定向地址无效/);
+  await assert.rejects(releaseMetadata('https://example.invalid/SHA256SUMS.txt',fetch([])),/版本检查地址无效/);
+  const engine=fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url));
+  const result=spawnSync(process.execPath,[engine,'metadata','https://github.com/umeiko/umeko-desktop/releases/download/v0.8.1/../../x'],{encoding:'utf8'});
+  assert.deepEqual(JSON.parse(result.stdout),{state:'error',message:'版本检查地址无效',certificate:false});
 });
 
 async function previewOptions(t,environment={}) {

@@ -148,7 +148,7 @@ async function requestOnRoute(url, options, redirects = 0) {
       clearTimeout(deadline);
       if([301,302,303,307,308].includes(res.statusCode)){
         res.resume();
-        try{requestOnRoute(new URL(res.headers.location,url).href,options,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
+        try{const next=new URL(res.headers.location,url).href;options.onRedirect?.(next,redirects+1);requestOnRoute(next,options,redirects+1).then(resolve,reject);}catch{reject(Error('下载重定向地址无效'));}
       } else resolve(res);
     });
     const deadline=setTimeout(()=>req.destroy(Object.assign(Error('下载连接超时'),{code:'ETIMEDOUT'})),timeout);
@@ -194,6 +194,31 @@ export function updateRequest(url, options = {}) {
   return withUpdateRoutes(proxy=>requestOnRoute(url,{...options,proxy}),options);
 }
 const request=updateRequest;
+// Release files on github.com need no REST API quota. The latest-release link
+// redirects first to the tagged file, which names the release.
+export const CHECKSUMS_URL='https://github.com/umeiko/umeko-desktop/releases/latest/download/SHA256SUMS.txt';
+const RELEASE_FILE=/^https:\/\/github\.com\/umeiko\/umeko-desktop\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+export function releaseFileHop(source, target, hop) {
+  const next=new URL(target);
+  if(hop>4 || next.protocol!=='https:' || next.username || next.password || next.port ||
+    !['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(next.hostname) ||
+    source===CHECKSUMS_URL && hop===1 && !/^https:\/\/github\.com\/umeiko\/umeko-desktop\/releases\/download\/v\d+\.\d+\.\d+\/SHA256SUMS\.txt$/.test(target))throw Error('下载重定向地址无效');
+}
+export async function releaseMetadata(url, fetch = request) {
+  const api=/^https:\/\/api\.github\.com\/repos\/umeiko\/umeko-desktop(?:-cpp)?\/releases\/(latest|tags\/v[0-9A-Za-z.-]+)$/.test(url);
+  const archive=RELEASE_FILE.test(url);
+  if(!api && !archive && url!==CHECKSUMS_URL)throw Error('版本检查地址无效');
+  let location='';
+  const response=await fetch(url,api?{}:{headers:archive?{Range:'bytes=0-0'}:{},onRedirect:(target,hop)=>{releaseFileHop(url,target,hop);if(hop===1)location=target;}});
+  if(archive){
+    response.destroy();
+    const total=response.statusCode===206?/^bytes 0-0\/(\d+)$/.exec(response.headers['content-range'] || '')?.[1]:response.headers['content-length'];
+    return {code:response.statusCode,location,size:Number(total) || 0};
+  }
+  const limit=api?2*1024*1024:64*1024, chunks=[];let size=0;
+  for await(const chunk of response){size+=chunk.length;if(size>limit){response.destroy();throw Error('版本信息过大');}chunks.push(chunk);}
+  return {code:response.statusCode,body:Buffer.concat(chunks).toString('utf8'),location};
+}
 async function digest(file) {
   const hash = createHash('sha256');
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
@@ -759,11 +784,8 @@ if (import.meta.main) {
   try {
     const [mode, jobFile, flag] = process.argv.slice(2);
     if(mode==='metadata') {
-      if(!/^https:\/\/api\.github\.com\/repos\/umeiko\/umeko-desktop(?:-cpp)?\/releases\/(latest|tags\/v[0-9A-Za-z.-]+)$/.test(jobFile))throw Error('版本检查地址无效');
-      const response=await request(jobFile), chunks=[];let size=0;
-      for await(const chunk of response){size+=chunk.length;if(size>2*1024*1024){response.destroy();throw Error('版本信息过大');}chunks.push(chunk);}
-      emit({code:response.statusCode,body:Buffer.concat(chunks).toString('utf8')});
-      process.exitCode=0;
+      try {emit(await releaseMetadata(jobFile));process.exitCode=0;}
+      catch(error){emit({state:'error',message:error.message,certificate:certificateError(error)});process.exitCode=1;}
     } else {
     const job = await readJSON(jobFile);
     if (!['cleanup','cleanup-startup'].includes(mode)) logFile = jobFile + '.log';

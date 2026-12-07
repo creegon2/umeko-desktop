@@ -1,3 +1,4 @@
+import email.message
 import io
 import json
 import os
@@ -5,11 +6,12 @@ import ssl
 import tempfile
 import unittest
 import urllib.error
+import urllib.response
 from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QObject, Signal
-from app.app_about import AppAbout, fetch_latest_release, version_key
+from app.app_about import AppAbout, CHECKSUMS_URL, fetch_latest_release, version_key
 from app.project_info import VERSION, PROJECT_URL, RELEASE_API, RELEASES_URL, build_metadata, project_info
 from umeko_provider_sdk import network
 
@@ -153,6 +155,187 @@ class AboutTests(unittest.TestCase):
             self.assertFalse(about.busy)
             self.assertTrue(about.checkedAt)
             self.assertEqual(about.release["state"], "unpublished")
+
+
+class ReleaseChecksumFallbackTests(unittest.TestCase):
+    """GitHub release files on github.com stand in when the REST API is rate limited or unreachable."""
+    PROXY = 'http://proxy.fixture.invalid:8080'
+    ASSETS = 'https://release-assets.githubusercontent.com/github-production-release-asset/1/'
+    LIMITED = (403, {'X-RateLimit-Limit': '60', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Used': '60'},
+               b'{"message":"API rate limit exceeded","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}')
+
+    def setUp(self):
+        for target, value in (('app.app_about.system_proxy', self.PROXY), ('app.app_about.platform_target', 'windows-x64')):
+            patcher = patch(target, return_value=value)
+            patcher.start(); self.addCleanup(patcher.stop)
+        opened = patch('urllib.request.HTTPSHandler.https_open', autospec=True, side_effect=self.serve)
+        opened.start(); self.addCleanup(opened.stop)
+        self.requests = []
+
+    def archive(self, tag):
+        return 'Umeko-' + tag[1:] + '-windows-x64-8102ced.zip'
+
+    def published(self, tag='v99.0.0', names=None, first=None, size=288710384):
+        names = names or [self.archive(tag), self.archive(tag) + '.sha256', 'Umeko-' + tag[1:] + '-linux-x64-8102ced.tar.gz',
+                          'Umeko-v' + tag[1:] + '-windows-x64.json', 'umeko-provider-sdk-0.2.1.zip']
+        listing = ''.join(format(index, '064x') + '  ' + name + '\n' for index, name in enumerate(names, 1)).encode()
+        tagged = first or PROJECT_URL + '/releases/download/' + tag + '/SHA256SUMS.txt'
+        self.routes = {
+            RELEASE_API: self.LIMITED,
+            CHECKSUMS_URL: (302, {'Location': tagged}, b''),
+            tagged: (302, {'Location': self.ASSETS + 'sums?sig=fixture'}, b''),
+            self.ASSETS + 'sums?sig=fixture': (200, {}, listing),
+            PROJECT_URL + '/releases/download/' + tag + '/' + self.archive(tag): (302, {'Location': self.ASSETS + 'archive?sig=fixture'}, b''),
+            ('HEAD', self.ASSETS + 'archive?sig=fixture'): (200, {'Content-Length': str(size)}, b''),
+        }
+
+    def serve(self, handler, request):
+        route = request.host if request._tunnel_host else 'direct'
+        self.requests.append((request.get_method(), request.full_url, route))
+        code, headers, body = self.routes.get((request.get_method(), request.full_url)) or self.routes.get(request.full_url, (404, {}, b''))
+        if isinstance(code, BaseException):
+            raise code
+        message = email.message.Message()
+        for key, value in headers.items(): message[key] = value
+        response = urllib.response.addinfourl(io.BytesIO(body), message, request.full_url, code)
+        response.msg = 'Fixture'
+        return response
+
+    def urls(self):
+        return [url for _, url, _ in self.requests]
+
+    def test_rate_limited_api_uses_the_latest_release_checksums(self):
+        for code in (403, 429):
+            with self.subTest(code=code):
+                self.published(); self.requests.clear()
+                self.routes[RELEASE_API] = (code, *self.LIMITED[1:])
+                result = fetch_latest_release()
+                self.assertEqual(result, {
+                    'state': 'available', 'message': '发现新版本 v99.0.0', 'version': 'v99.0.0', 'notes': '',
+                    'url': PROJECT_URL + '/releases/tag/v99.0.0',
+                    'asset': {'name': 'Umeko-99.0.0-windows-x64-8102ced.zip', 'sha256': format(1, '064x'), 'size': 288710384,
+                              'url': PROJECT_URL + '/releases/download/v99.0.0/Umeko-99.0.0-windows-x64-8102ced.zip'}})
+                self.assertEqual(self.requests, [
+                    ('GET', RELEASE_API, 'proxy.fixture.invalid:8080'),
+                    ('GET', CHECKSUMS_URL, 'proxy.fixture.invalid:8080'),
+                    ('GET', PROJECT_URL + '/releases/download/v99.0.0/SHA256SUMS.txt', 'proxy.fixture.invalid:8080'),
+                    ('GET', self.ASSETS + 'sums?sig=fixture', 'proxy.fixture.invalid:8080'),
+                    ('HEAD', PROJECT_URL + '/releases/download/v99.0.0/Umeko-99.0.0-windows-x64-8102ced.zip', 'proxy.fixture.invalid:8080'),
+                    ('HEAD', self.ASSETS + 'archive?sig=fixture', 'proxy.fixture.invalid:8080')])
+
+    def test_current_release_from_checksums_needs_no_archive_request(self):
+        self.published('v' + VERSION)
+        result = fetch_latest_release()
+        self.assertEqual((result['state'], result['message'], result['version'], result['asset']), ('current', '当前已是最新正式版本。', 'v' + VERSION, {}))
+        self.assertNotIn('HEAD', [method for method, _, _ in self.requests])
+
+    def test_archive_size_falls_back_to_a_one_byte_range(self):
+        self.published()
+        self.routes[('HEAD', self.ASSETS + 'archive?sig=fixture')] = (200, {}, b'')
+        self.routes[('GET', self.ASSETS + 'archive?sig=fixture')] = (206, {'Content-Range': 'bytes 0-0/288710384'}, b'P')
+        self.assertEqual(fetch_latest_release()['asset']['size'], 288710384)
+
+    def test_working_api_never_reads_the_checksum_file(self):
+        self.published()
+        self.routes[RELEASE_API] = (200, {}, json.dumps({'tag_name': 'v99.0.0', 'draft': False, 'prerelease': False, 'body': 'Fixture notes',
+                                                          'html_url': PROJECT_URL + '/releases/tag/v99.0.0'}).encode())
+        result = fetch_latest_release()
+        self.assertEqual((result['state'], result['notes']), ('available', 'Fixture notes'))
+        self.assertEqual(self.urls(), [RELEASE_API])
+
+    def test_unreachable_api_uses_the_checksum_file_through_the_proxy(self):
+        self.published()
+        self.routes[RELEASE_API] = (urllib.error.URLError(TimeoutError('fixture timeout')), {}, b'')
+        result = fetch_latest_release()
+        self.assertEqual((result['state'], result['asset']['size']), ('available', 288710384))
+        self.assertEqual(self.requests[:3], [('GET', RELEASE_API, 'proxy.fixture.invalid:8080'), ('GET', RELEASE_API, 'direct'),
+                                             ('GET', CHECKSUMS_URL, 'proxy.fixture.invalid:8080')])
+
+    def test_certificate_failure_keeps_its_guidance_without_release_files(self):
+        self.published()
+        self.routes[RELEASE_API] = (urllib.error.URLError(ssl.SSLCertVerificationError(1, 'synthetic untrusted chain')), {}, b'')
+        result = fetch_latest_release()
+        self.assertIn('系统信任证书', result['message'])
+        self.assertNotIn(CHECKSUMS_URL, self.urls())
+
+    def test_failed_fallback_keeps_the_api_failure(self):
+        self.published()
+        self.routes[CHECKSUMS_URL] = (404, {}, b'Not Found')
+        self.assertEqual(fetch_latest_release(), {'state': 'error', 'message': 'GitHub 请求受限，请稍后重试。'})
+        self.routes[RELEASE_API] = self.routes[CHECKSUMS_URL] = (urllib.error.URLError('fixture offline'), {}, b'')
+        self.assertEqual(fetch_latest_release(), {'state': 'error', 'message': '检查失败，请检查网络后重试，或直接查看 GitHub 发布页。'})
+
+    def test_untrusted_checksum_files_and_redirects_are_rejected(self):
+        limited = {'state': 'error', 'message': 'GitHub 请求受限，请稍后重试。'}
+        archive = self.archive('v99.0.0')
+        cases = {
+            'no archive for this platform': dict(names=['Umeko-99.0.0-linux-x64-8102ced.tar.gz']),
+            'two archives for this platform': dict(names=[archive, 'Umeko-99.0.0-windows-x64-1234567.zip']),
+            'another repository': dict(first='https://github.com/other/umeko-desktop/releases/download/v99.0.0/SHA256SUMS.txt'),
+            'prerelease tag': dict(first=PROJECT_URL + '/releases/download/v99.0.0-rc.1/SHA256SUMS.txt'),
+            'tag without v': dict(first=PROJECT_URL + '/releases/download/99.0.0/SHA256SUMS.txt'),
+            'empty archive': dict(size=0),
+            'archive over 2 GiB': dict(size=2 * 1024 ** 3 + 1),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.published(**change)
+                self.assertEqual(fetch_latest_release(), limited)
+        tagged = PROJECT_URL + '/releases/download/v99.0.0/SHA256SUMS.txt'
+        for name, location in (('other host', 'https://example.invalid/sums'), ('plain HTTP', 'http://release-assets.githubusercontent.com/sums'),
+                               ('user info', 'https://user@release-assets.githubusercontent.com/sums')):
+            with self.subTest(name):
+                self.published(); self.requests.clear()
+                self.routes[tagged] = (302, {'Location': location}, b'')
+                self.assertEqual(fetch_latest_release(), limited)
+                self.assertNotIn(location, self.urls())
+        with self.subTest('too many redirects'):
+            self.published()
+            loop = [self.ASSETS + 'hop' + str(index) for index in range(4)]
+            self.routes[tagged] = (302, {'Location': loop[0]}, b'')
+            for here, there in zip(loop, loop[1:] + [self.ASSETS + 'sums?sig=fixture']):
+                self.routes[here] = (302, {'Location': there}, b'')
+            self.assertEqual(fetch_latest_release(), limited)
+        with self.subTest('malformed line'):
+            self.published()
+            self.routes[self.ASSETS + 'sums?sig=fixture'] = (200, {}, b'not-a-digest  ' + archive.encode() + b'\n')
+            self.assertEqual(fetch_latest_release(), limited)
+        with self.subTest('oversized file'):
+            self.published()
+            self.routes[self.ASSETS + 'sums?sig=fixture'] = (200, {}, (format(1, '064x') + '  ' + archive + '\n').encode() * 1000)
+            self.assertEqual(fetch_latest_release(), limited)
+
+    def test_socks_and_https_proxies_use_the_update_engine_with_the_same_fallback(self):
+        calls, tagged = [], PROJECT_URL + '/releases/download/v99.0.0/SHA256SUMS.txt'
+        archive = PROJECT_URL + '/releases/download/v99.0.0/' + self.archive('v99.0.0')
+        replies = {RELEASE_API: {'code': 403, 'body': self.LIMITED[2].decode(), 'location': ''},
+                   CHECKSUMS_URL: {'code': 200, 'body': format(7, '064x') + '  ' + self.archive('v99.0.0') + '\n', 'location': tagged},
+                   archive: {'code': 206, 'location': self.ASSETS + 'archive?sig=fixture', 'size': 288710384}}
+        def engine(command, env, **options):
+            calls.append((command[-1], env['UMEKO_UPDATE_PROXY'])); self.assertEqual(command[-2:-1], ['metadata'])
+            return type('Completed', (), {'stdout': json.dumps(replies[command[-1]])})()
+        for proxy in ('socks5://proxy.fixture.invalid:1080', 'https://proxy.fixture.invalid:8443'):
+            with self.subTest(proxy=proxy), patch('app.app_about.system_proxy', return_value=proxy), \
+                 patch('app.windows_job.run_managed', side_effect=engine), patch('app.pi_runtime.node_executable', return_value='node'):
+                calls.clear()
+                result = fetch_latest_release()
+                self.assertEqual((result['state'], result['version'], result['asset']['sha256'], result['asset']['size']),
+                                 ('available', 'v99.0.0', format(7, '064x'), 288710384))
+                self.assertEqual(calls, [(RELEASE_API, proxy), (CHECKSUMS_URL, proxy), (archive, proxy)])
+                self.assertEqual(self.requests, [])
+        with patch('app.app_about.system_proxy', return_value='socks5://proxy.fixture.invalid:1080'), \
+             patch('app.windows_job.run_managed', side_effect=engine), patch('app.pi_runtime.node_executable', return_value='node'):
+            replies[CHECKSUMS_URL]['location'] = 'https://github.com/other/umeko-desktop/releases/download/v99.0.0/SHA256SUMS.txt'
+            self.assertEqual(fetch_latest_release(), {'state': 'error', 'message': 'GitHub 请求受限，请稍后重试。'})
+            replies[RELEASE_API] = {'state': 'error', 'message': '无法验证更新服务器证书（已使用系统信任证书）', 'certificate': True}
+            calls.clear()
+            self.assertEqual(fetch_latest_release()['message'], '无法验证更新服务器证书（已使用系统信任证书）')
+            self.assertEqual([url for url, _ in calls], [RELEASE_API])
+            replies[RELEASE_API] = {'state': 'error', 'message': '更新网络连接失败', 'certificate': False}
+            replies[CHECKSUMS_URL]['location'] = tagged
+            calls.clear()
+            self.assertEqual(fetch_latest_release()['state'], 'available')
+            self.assertEqual([url for url, _ in calls], [RELEASE_API, CHECKSUMS_URL, archive])
 
 
 if __name__ == "__main__": unittest.main()
