@@ -10,6 +10,17 @@ const retention = 7 * 24 * 60 * 60 * 1000;
 // rimraf retries busy Windows files 10 times; the linear 300 ms backoff keeps
 // the total near the 19 s of VS Code's inno-updater (11 x attempt^2 x 50 ms).
 const removeRetries = {maxRetries:10, retryDelay:300};
+const busyCodes = new Set(['EBUSY','EMFILE','ENFILE','ENOTEMPTY','EPERM']);
+// fs.rm applies maxRetries again at every directory level of a recursive
+// delete, so one busy file deep in a backup multiplies the wait by the depth.
+// Retry the whole removal instead, which bounds the wait at about 16.5 s.
+export async function removeTree(file, rm=fs.rm, wait=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds))) {
+  for(let attempt=0;;attempt++) {
+    try {return await rm(file,{recursive:true,force:true});}
+    catch(error) {if(!busyCodes.has(error.code) || attempt>=removeRetries.maxRetries)throw error;}
+    await wait((attempt+1)*removeRetries.retryDelay);
+  }
+}
 const read = async file => JSON.parse(await fs.readFile(file,'utf8'));
 const entries = directory => fs.readdir(directory,{withFileTypes:true}).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
 const inside = (root,file) => {const rel=path.relative(root,file);return rel!=='' && rel!=='..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel);};
@@ -48,7 +59,7 @@ async function canonical(file) {
 }
 
 export async function cleanupStartup(context, options={}) {
-  const remove=options.remove || (file=>fs.rm(file,{recursive:true,force:true,...removeRetries}));
+  const remove=options.remove || (file=>removeTree(file));
   const log=options.log || (value=>process.stderr.write(JSON.stringify(value)+'\n'));
   const report={removed:[],failed:[],refused:[]}, cutoff=options.cutoff ?? Date.now();
   const staleCutoff=options.cutoff ?? Date.now()-retention;
