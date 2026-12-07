@@ -7,9 +7,6 @@ import path from 'node:path';
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const packageName = /^(?:Umeko-\d+\.\d+\.\d+-(?:windows|macos|linux)-(?:x64|arm64)-[a-f0-9]{7,40}|UmekoCpp-v\d+\.\d+\.\d+(?:-minimal)?-(?:windows|macos|linux)-(?:x64|arm64))(?:-\d+)?\.(?:zip|tar(?:-\d+)?\.gz)$/;
 const retention = 7 * 24 * 60 * 60 * 1000;
-// The installer quits right after starting the new version. Velopack waits 60 s
-// on the old process handle before applying; wait as long for its exit.
-const installerExitWait = 60 * 1000;
 // rimraf retries busy Windows files 10 times; the linear 300 ms backoff keeps
 // the total near the 19 s of VS Code's inno-updater (11 x attempt^2 x 50 ms).
 const removeRetries = {maxRetries:10, retryDelay:300};
@@ -73,28 +70,6 @@ export async function cleanupStartup(context, options={}) {
     // delete stopped by a busy file still leaves a folder the next start finishes.
     const markerName=new RegExp('^\\.'+installName+'\\.previous-'+uuid+'\\.deleting$');
     const marker=backup=>path.join(path.dirname(backup),'.'+path.basename(backup)+'.deleting');
-    // The installer quits right after starting this version. Wait for it here, so
-    // the same start can remove the batch it still held.
-    const exited=new Set();
-    if(options.waitForExit) {
-      const waiting=new Set();
-      for(const entry of await entries(updates)) {
-        if(!entry.isDirectory() || !/^[a-f0-9]{32}$/.test(entry.name))continue;
-        const file=path.join(updates,entry.name,'job.json');
-        try {
-          const job=await read(file), result=await read(file+'.result'), ready=await read(file+'.ready');
-          if(await canonical(job.installDir)===install && result.installDir && await canonical(result.installDir)===install && alive(ready.pid))waiting.add(ready.pid);
-        } catch {}
-      }
-      const until=Date.now()+(options.installerWait ?? installerExitWait);
-      for(const pid of waiting) {
-        const started=Date.now();
-        const done=await options.waitForExit(pid,Math.max(0,until-Date.now())).catch(()=>false);
-        if(done)exited.add(pid);
-        log({kind:'waited',pid,exited:done,milliseconds:Date.now()-started});
-      }
-    }
-    const running=pid=>!exited.has(pid) && alive(pid);
     // Share install()'s lock for the entire sweep, including backup/job deletion.
     const lock=path.join(parent,'.'+path.basename(install)+'.update-lock');
     try{await fs.mkdir(lock);installLock=lock;}catch(error){if(error.code==='EEXIST')return report;throw error;}
@@ -142,7 +117,7 @@ export async function cleanupStartup(context, options={}) {
         }
         let ready;try{ready=await read(file+'.ready');}catch(error){if(error.code!=='ENOENT')throw error;}
         // A completed replacement can still have a live installer holding its helper files.
-        const live=running(job.parentPid) || running(ready?.pid);
+        const live=alive(job.parentPid) || alive(ready?.pid);
         if(live || !noNewer(job.version,info.version) ||
             job.edition && job.edition!==info.edition || job.repo && context.repo && job.repo!==context.repo ||
             !result && await lastActivity(directory)>=staleCutoff) {
