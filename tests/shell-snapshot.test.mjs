@@ -10,6 +10,10 @@ import * as shellSnapshot from "../runtime/shell-snapshot.mjs";
 const { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables } = shellSnapshot;
 const windows = process.platform === "win32";
 const gitBash = windows && (process.env.UMEKO_TEST_GIT_BASH || join(process.env.ProgramFiles, "Git", "bin", "bash.exe"));
+// Git for Windows has bin\bash.exe and usr\bin\bash.exe under the same root.
+const gitRoot = gitBash && (/[\\/]usr[\\/]bin[\\/][^\\/]+$/i.test(gitBash)
+  ? dirname(dirname(dirname(gitBash)))
+  : dirname(dirname(gitBash)));
 const execute = (file, args, options) => execFileSync(file, args, {
   encoding: "utf8", windowsHide: true, timeout: 10_000, ...options,
 });
@@ -20,18 +24,31 @@ test("a shell snapshot reads exported values and does not retain secrets or muta
   assert.throws(() => parseCapturedEnvironment("failure"), /Missing shell environment/);
 });
 
+test("a Windows Git Bash capture keeps the uppercase temp values in either export order", () => {
+  const capture = items => parseCapturedEnvironment("\0UMEKO_SHELL_ENV\0" + items.map(item => item + "\0").join(""), true);
+  for (const items of [
+    ["tmp=C:\\lower", "TMP=C:\\upper", "temp=C:\\lower", "TEMP=C:\\upper"],
+    ["TMP=C:\\upper", "tmp=C:\\lower", "TEMP=C:\\upper", "temp=C:\\lower"],
+  ]) {
+    const captured = capture(items);
+    assert.equal(captured.TMP, "C:\\upper");
+    assert.equal(captured.TEMP, "C:\\upper");
+    assert.deepEqual(Object.keys(captured).filter(key => /^(TMP|TEMP)$/i.test(key)).sort(), ["TEMP", "TMP"]);
+  }
+});
+
 test("the Windows Bash capture quotes paths, prefers uppercase temp keys, and preserves other values", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "umeko-shell-capture-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const fake = join(cwd, "cygpath");
   await writeFile(fake, [
     "#!/bin/bash",
-    '[[ "$#" == 2 ]] || exit 2',
-    'case "$2" in',
+    '[[ "$#" == 3 && "$2" == "--" ]] || exit 2',
+    'case "$3" in',
     '  /unchanged/failure) printf "discarded"; exit 1 ;;',
     '  /unchanged/empty) exit 0 ;;',
     'esac',
-    'printf "%s:%s" "$1" "$2"',
+    'printf "%s:%s" "$1" "$3"',
   ].join("\n"));
   await chmod(fake, 0o755);
   const profile = [
@@ -58,6 +75,7 @@ test("the Windows Bash capture quotes paths, prefers uppercase temp keys, and pr
   assert.equal(captured.SERVICE_ROUTE, "/v1");
   assert.equal(captured.TZ, "Asia/Shanghai");
   assert.equal(capture("export -n PATH\n").PATH, captured.PATH);
+  assert.equal(capture('export TMPDIR="-n dash/temp"\n').TMPDIR, "-w:-n dash/temp");
 
   const fallback = capture('export TMP="/unchanged/failure" TEMP="/unchanged/empty" TMPDIR=""\n');
   assert.equal(fallback.TMP, "/unchanged/failure");
@@ -76,7 +94,7 @@ test("Windows Git Bash can use /tmp after replaying its login snapshot", { skip:
   const dir = join(cwd, "临时 folder");
   await mkdir(dir);
   // The MSYS mount table is shared by processes using the same runtime installation.
-  const source = join(dirname(dirname(gitBash)), "usr", "bin");
+  const source = join(gitRoot, "usr", "bin");
   const bin = join(cwd, "git", "usr", "bin");
   const etc = join(cwd, "git", "etc");
   await mkdir(bin, { recursive: true });
@@ -84,21 +102,25 @@ test("Windows Git Bash can use /tmp after replaying its login snapshot", { skip:
   const runtimeFiles = (await readdir(source)).filter(name => /^msys-.*\.dll$/i.test(name));
   await Promise.all([...runtimeFiles, "bash.exe", "env.exe", "cygpath.exe", "ls.exe"]
     .map(name => copyFile(join(source, name), join(bin, name))));
-  await copyFile(join(dirname(dirname(gitBash)), "etc", "fstab"), join(etc, "fstab"));
+  await copyFile(join(gitRoot, "etc", "fstab"), join(etc, "fstab"));
   await writeFile(join(etc, "profile"), 'export HOME="$(/usr/bin/cygpath -u "$UMEKO_TEST_HOME")" PATH="/usr/bin:$PATH"\n');
   const bash = join(bin, "bash.exe");
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(HOME|USERPROFILE|BASH_ENV|ENV)$/i.test(key)));
-  Object.assign(env, { HOME: cwd, USERPROFILE: cwd, UMEKO_TEST_HOME: cwd });
+  const inherited = /^(HOME|USERPROFILE|BASH_ENV|ENV|TMP|TEMP|TMPDIR)$/i;
+  const withoutInherited = values => Object.fromEntries(Object.entries(values).filter(([key]) => !inherited.test(key)));
+  const env = withoutInherited(process.env);
+  // MSYS mounts /tmp at the Windows temporary directory named by TMP and TEMP.
+  Object.assign(env, { HOME: cwd, USERPROFILE: cwd, UMEKO_TEST_HOME: cwd, TMP: dir, TEMP: dir });
+  // As in the Git for Windows profile, the Windows paths move to lowercase names and TMP and TEMP become /tmp.
   await writeFile(join(cwd, ".bash_profile"), [
-    'export TMP="$HOME/临时 folder" TEMP="$HOME/临时 folder"',
-    'export tmp="$HOME/unused lower temp" temp="$HOME/unused lower temp"',
+    'export tmp="$(cygpath -w "$TMP")" temp="$(cygpath -w "$TEMP")"',
+    'export TMP="/tmp" TEMP="/tmp"',
     'export UMEKO_SNAPSHOT_PROBE=ok',
     'unset TMPDIR',
   ].join("\n") + "\n");
   const snapshots = createShellSnapshots({
     getShellConfig: () => ({ shell: bash }),
     getPowerShellConfig: () => null,
-    prepareCapture: command => ({ ...command, env: { ...command.env, ...env } }),
+    prepareCapture: command => ({ ...command, env: { ...withoutInherited(command.env), ...env } }),
     cwd,
   });
   assert.equal((await snapshots.refresh("git-bash")).bash, "captured");

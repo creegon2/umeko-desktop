@@ -153,7 +153,7 @@ export function bashCaptureScript(windowsGitBash) {
   // Convert the paths in the MSYS conv_envvars table and retain the other exported values.
   return `printf "\\0UMEKO_SHELL_ENV\\0"
 if [ -x /usr/bin/cygpath ]; then
-  while IFS= read -r -d '' entry; do
+  command env -0 | while IFS= read -r -d '' entry; do
     name="\${entry%%=*}"
     value="\${entry#*=}"
     case "$name" in
@@ -161,12 +161,12 @@ if [ -x /usr/bin/cygpath ]; then
       HOME|SHELL|TMPDIR|TMP|TEMP|tmp|temp) mode=-w ;;
       *) printf '%s\\0' "$entry"; continue ;;
     esac
-    if [ -n "$value" ] && converted="$(/usr/bin/cygpath "$mode" "$value")" && [ -n "$converted" ]; then
+    if [ -n "$value" ] && converted="$(/usr/bin/cygpath "$mode" -- "$value")" && [ -n "$converted" ]; then
       value="$converted"
     fi
     printf '%s=%s\\0' "$name" "$value"
-  done < <(command env -0)
-  if [ -n "\${PATH-}" ] && converted="$(/usr/bin/cygpath -wp "$PATH")" && [ -n "$converted" ]; then
+  done
+  if [ -n "\${PATH-}" ] && converted="$(/usr/bin/cygpath -wp -- "$PATH")" && [ -n "$converted" ]; then
     printf 'PATH=%s\\0' "$converted"
   fi
 else
