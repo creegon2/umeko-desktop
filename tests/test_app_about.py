@@ -305,6 +305,16 @@ class ReleaseChecksumFallbackTests(unittest.TestCase):
             self.routes[self.ASSETS + 'sums?sig=fixture'] = (200, {}, (format(1, '064x') + '  ' + archive + '\n').encode() * 1000)
             self.assertEqual(fetch_latest_release(), limited)
 
+    def test_release_tag_follows_the_version_number_format(self):
+        for tag in ('v01.2.3', 'v1.02.3', 'v1.2.03'):
+            with self.subTest(tag):
+                self.published(tag)
+                self.assertEqual(fetch_latest_release(), {'state': 'error', 'message': 'GitHub 请求受限，请稍后重试。'})
+        self.published('v0.8.1')
+        result = fetch_latest_release()
+        self.assertEqual(result['version'], 'v0.8.1')
+        self.assertNotEqual(result['state'], 'error')
+
     def test_socks_and_https_proxies_use_the_update_engine_with_the_same_fallback(self):
         calls, tagged = [], PROJECT_URL + '/releases/download/v99.0.0/SHA256SUMS.txt'
         archive = PROJECT_URL + '/releases/download/v99.0.0/' + self.archive('v99.0.0')

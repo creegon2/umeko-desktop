@@ -204,19 +204,19 @@ const request=updateRequest;
 // Release files on github.com need no REST API quota. The latest-release link
 // redirects first to the tagged file, which names the release.
 export const CHECKSUMS_URL='https://github.com/umeiko/umeko-desktop/releases/latest/download/SHA256SUMS.txt';
-const RELEASE_FILE=/^https:\/\/github\.com\/umeiko\/umeko-desktop\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const RELEASE_FILE=/^https:\/\/github\.com\/umeiko\/umeko-desktop\/releases\/download\/v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\/[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 export function releaseFileHop(source, target, hop) {
   const next=new URL(target);
   if(hop>4 || next.protocol!=='https:' || next.username || next.password || next.port ||
     !['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(next.hostname) ||
-    source===CHECKSUMS_URL && hop===1 && !/^https:\/\/github\.com\/umeiko\/umeko-desktop\/releases\/download\/v\d+\.\d+\.\d+\/SHA256SUMS\.txt$/.test(target))throw Error('下载重定向地址无效');
+    source===CHECKSUMS_URL && hop===1 && !/^https:\/\/github\.com\/umeiko\/umeko-desktop\/releases\/download\/v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\/SHA256SUMS\.txt$/.test(target))throw Error('下载重定向地址无效');
 }
 export async function releaseMetadata(url, fetch = request) {
   const api=/^https:\/\/api\.github\.com\/repos\/umeiko\/umeko-desktop(?:-cpp)?\/releases\/(latest|tags\/v[0-9A-Za-z.-]+)$/.test(url);
   const archive=RELEASE_FILE.test(url);
   if(!api && !archive && url!==CHECKSUMS_URL)throw Error('版本检查地址无效');
   let location='';
-  const response=await fetch(url,api?{}:{headers:archive?{Range:'bytes=0-0'}:{},onRedirect:(target,hop)=>{releaseFileHop(url,target,hop);if(hop===1)location=target;}});
+  const response=await fetch(url,api?{}:{headers:archive?{Range:'bytes=0-0'}:{},onRoute:()=>{location='';},onRedirect:(target,hop)=>{releaseFileHop(url,target,hop);if(hop===1)location=target;}});
   if(archive){
     response.destroy();
     const total=response.statusCode===206?/^bytes 0-0\/(\d+)$/.exec(response.headers['content-range'] || '')?.[1]:response.headers['content-length'];

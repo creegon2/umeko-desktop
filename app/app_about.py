@@ -89,7 +89,7 @@ def _latest_release():
 # (60 anonymous requests per hour per IP). Every release publishes SHA256SUMS.txt;
 # the latest-release link first redirects to the tagged file, which names the tag.
 CHECKSUMS_URL = PROJECT_URL + "/releases/latest/download/SHA256SUMS.txt"
-_CHECKSUMS_HOP = re.compile(r"https://github\.com/umeiko/umeko-desktop/releases/download/(v\d+\.\d+\.\d+)/SHA256SUMS\.txt", re.ASCII)
+_CHECKSUMS_HOP = re.compile(r"https://github\.com/umeiko/umeko-desktop/releases/download/(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))/SHA256SUMS\.txt", re.ASCII)
 _RELEASE_HOSTS = ("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 
 

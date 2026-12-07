@@ -10,7 +10,7 @@ import dns from 'node:dns';
 import os from 'node:os';
 import path from 'node:path';
 import {once} from 'node:events';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 import {CHECKSUMS_URL, releaseFileHop, releaseMetadata, updateCertificates, updateRequest, withUpdateRoutes} from '../runtime/update-engine.mjs';
@@ -134,6 +134,57 @@ test('release metadata reads the checksum file and the archive size with the sam
   const engine=fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url));
   const result=spawnSync(process.execPath,[engine,'metadata','https://github.com/umeiko/umeko-desktop/releases/download/v0.8.1/../../x'],{encoding:'utf8'});
   assert.deepEqual(JSON.parse(result.stdout),{state:'error',message:'版本检查地址无效',certificate:false});
+});
+test('a route switch forgets the tagged file seen on the failed route',async()=>{
+  const tagged='https://github.com/umeiko/umeko-desktop/releases/download/v0.8.1/SHA256SUMS.txt', tried=[];
+  // The real route loop: the proxy route sees the first hop and then times out;
+  // the direct route answers without any redirect.
+  const fetch=(url,options)=>withUpdateRoutes(async proxy=>{
+    tried.push(proxy);
+    if(proxy){options.onRedirect(tagged,1);throw Object.assign(Error('fixture timeout'),{code:'ETIMEDOUT'});}
+    return Object.assign(Readable.from([Buffer.from('fixture body')]),{statusCode:200,headers:{}});
+  },{...options,environment:{UMEKO_UPDATE_PROXY:'http://proxy.fixture.invalid:8080'}});
+  assert.deepEqual(await releaseMetadata(CHECKSUMS_URL,fetch),{code:200,body:'fixture body',location:''});
+  assert.deepEqual(tried,['http://proxy.fixture.invalid:8080','']);
+});
+test('release tags follow the version number format without leading zeros',async()=>{
+  const base='https://github.com/umeiko/umeko-desktop/releases/download/';
+  releaseFileHop(CHECKSUMS_URL,base+'v0.8.1/SHA256SUMS.txt',1);
+  releaseFileHop(CHECKSUMS_URL,base+'v10.0.12/SHA256SUMS.txt',1);
+  for(const tag of ['v01.2.3','v1.02.3','v1.2.03'])
+    assert.throws(()=>releaseFileHop(CHECKSUMS_URL,base+tag+'/SHA256SUMS.txt',1),/下载重定向地址无效/,tag);
+  const fetch=async()=>Object.assign(Readable.from([]),{statusCode:206,headers:{'content-range':'bytes 0-0/288710384'}});
+  assert.deepEqual(await releaseMetadata(base+'v0.8.1/Umeko-0.8.1-windows-x64-8102ced.zip',fetch),{code:206,location:'',size:288710384});
+  await assert.rejects(releaseMetadata(base+'v01.2.3/Umeko-01.2.3-windows-x64-8102ced.zip',fetch),/版本检查地址无效/);
+});
+test('the metadata command reports an untrusted certificate behind the system proxy',async t=>{
+  const target=await endpoint(t,true), tunnels=[];
+  const proxy=http.createServer();
+  proxy.on('connect',(req,socket)=>{
+    tunnels.push(req.url);
+    const upstream=net.connect(new URL(target.url).port,'127.0.0.1',()=>{
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');socket.pipe(upstream).pipe(socket);
+    });
+    upstream.on('error',()=>socket.destroy());socket.on('close',()=>upstream.destroy());
+  });
+  const port=await listen(t,proxy);
+  const environment=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^(https?|all|no)_proxy$/i.test(name)));
+  environment.UMEKO_UPDATE_PROXY=`http://127.0.0.1:${port}`;
+  const engine=fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url));
+  const preload=new URL('loopback-only.mjs',fixture).href;
+  // The servers live in this process, so the command runs without blocking it.
+  const child=spawn(process.execPath,['--import',preload,engine,'metadata','https://api.github.com/repos/umeiko/umeko-desktop/releases/latest'],{env:environment,windowsHide:true});
+  let stdout='', stderr='';
+  child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
+  const [code]=await once(child,'close');
+  const result=JSON.parse(stdout);
+  assert.equal(code,1);
+  assert.equal(result.state,'error');
+  assert.equal(result.certificate,true);
+  assert.match(result.message,/系统信任证书/);
+  assert.deepEqual(tunnels,['api.github.com:443']);
+  assert.match(stderr,/loopback-only: refused api\.github\.com:443/);
+  assert.equal(target.requests.length,0);
 });
 
 async function previewOptions(t,environment={}) {
