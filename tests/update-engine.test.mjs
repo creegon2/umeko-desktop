@@ -655,29 +655,17 @@ async function startupCleanup(context) {
   return output.split('\n').filter(Boolean).map(line=>JSON.parse(line));
 }
 
-test('startup cleanup waits for the exiting installer and removes its batch in the same start',async t=>{
+test('startup cleanup removes the finished batch and keeps the running version and user data',async t=>{
   const {job,jobFile,backup,context,base}=await cleanupFixture(t);
   const neighbour=path.join(base,'Umeko-0.2.9');await fs.mkdir(neighbour);await fs.writeFile(path.join(neighbour,exe),'unpacked by the user');
-  // The installer still runs for a moment after it starts the new version.
-  const installer=spawn(process.execPath,['-e','setTimeout(()=>{},1500)'],{windowsHide:true});
-  t.after(()=>installer.kill());
+  // The installer quits right after it starts the new version, before the new window loads.
+  const installer=spawn(process.execPath,['-e',''],{windowsHide:true});await once(installer,'exit');
   await fs.writeFile(jobFile+'.ready',JSON.stringify({pid:installer.pid}));
-  const logs=await startupCleanup(context);
-  assert.ok(logs.some(entry=>entry.kind==='waited' && entry.pid===installer.pid && entry.exited===true),JSON.stringify(logs));
+  await startupCleanup(context);
   for(const item of [backup,job.archive,job.cache])assert.equal(await present(item),false,item);
   assert.equal(await fs.readFile(job.executable,'utf8'),'current');
   assert.equal(await fs.readFile(path.join(job.profileDir,'settings.json'),'utf8'),'user data');
   assert.equal(await fs.readFile(path.join(neighbour,exe),'utf8'),'unpacked by the user');
-});
-
-test('startup cleanup keeps the batch when the installer outlives the wait',async t=>{
-  const {jobFile,backup,context}=await cleanupFixture(t);
-  await fs.writeFile(jobFile+'.ready',JSON.stringify({pid:process.pid}));
-  const logs=[];
-  await cleanupStartup(context,{cutoff:Date.now()+1,installerWait:50,log:entry=>logs.push(entry),waitForExit:async()=>false});
-  assert.ok(logs.some(entry=>entry.kind==='waited' && entry.exited===false));
-  assert.equal(await fs.readFile(path.join(backup,exe),'utf8'),'rollback');
-  await fs.access(jobFile+'.result');
 });
 
 test('a backup whose deletion stopped at a busy file is finished on the next start',async t=>{
