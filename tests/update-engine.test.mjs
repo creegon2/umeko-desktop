@@ -11,7 +11,7 @@ import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry} from '../runtime/update-engine.mjs';
-import {cleanupStartup} from '../runtime/update-cleanup.mjs';
+import {cleanupStartup, removeTree} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
 const repo = 'umeko-desktop-cpp', version = 'v0.3.0';
@@ -737,4 +737,16 @@ test('a failed install of the version now running no longer keeps its package',a
   for(const item of [f.job.archive,f.backup,f.job.cache,path.join(directory,'installer-runtime')])assert.equal(await present(item),false,item);
   await fs.access(path.join(directory,'job.json'));
   assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
+});
+
+test('a busy file is retried by whole removals, so the wait does not grow with folder depth',async()=>{
+  const calls=[], waits=[];
+  const busy=async(file,options)=>{calls.push(options);throw Object.assign(Error('busy'),{code:'EBUSY'});};
+  await assert.rejects(removeTree('backup',busy,async milliseconds=>{waits.push(milliseconds);}),{code:'EBUSY'});
+  // fs.rm would repeat maxRetries at each directory level of the tree.
+  assert.deepEqual(calls,Array(11).fill({recursive:true,force:true}));
+  assert.equal(waits.reduce((a,b)=>a+b,0),16500);
+  const other=[];
+  await assert.rejects(removeTree('backup',async()=>{other.push(1);throw Object.assign(Error('gone'),{code:'EINVAL'});},async()=>{}),{code:'EINVAL'});
+  assert.equal(other.length,1);
 });
