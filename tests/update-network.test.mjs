@@ -147,12 +147,15 @@ test('a route switch forgets the tagged file seen on the failed route',async()=>
   assert.deepEqual(await releaseMetadata(CHECKSUMS_URL,fetch),{code:200,body:'fixture body',location:''});
   assert.deepEqual(tried,['http://proxy.fixture.invalid:8080','']);
 });
-test('release tags follow the version number format without leading zeros',async()=>{
+test('the first checksum hop names a release tag without leading zeros',()=>{
   const base='https://github.com/umeiko/umeko-desktop/releases/download/';
   releaseFileHop(CHECKSUMS_URL,base+'v0.8.1/SHA256SUMS.txt',1);
   releaseFileHop(CHECKSUMS_URL,base+'v10.0.12/SHA256SUMS.txt',1);
   for(const tag of ['v01.2.3','v1.02.3','v1.2.03'])
     assert.throws(()=>releaseFileHop(CHECKSUMS_URL,base+tag+'/SHA256SUMS.txt',1),/下载重定向地址无效/,tag);
+});
+test('archive addresses use the same release tag format',async()=>{
+  const base='https://github.com/umeiko/umeko-desktop/releases/download/';
   const fetch=async()=>Object.assign(Readable.from([]),{statusCode:206,headers:{'content-range':'bytes 0-0/288710384'}});
   assert.deepEqual(await releaseMetadata(base+'v0.8.1/Umeko-0.8.1-windows-x64-8102ced.zip',fetch),{code:206,location:'',size:288710384});
   await assert.rejects(releaseMetadata(base+'v01.2.3/Umeko-01.2.3-windows-x64-8102ced.zip',fetch),/版本检查地址无效/);
