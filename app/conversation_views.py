@@ -51,8 +51,6 @@ class ConversationViews(QObject):
             self._budget_update.start()
 
     def _trim_current(self):
-        if len(self.models) <= 1:
-            return
         current = self.models.get(self.current)
         if current is not None:
             self.model_bytes[self.current] = current.retainedBytes()

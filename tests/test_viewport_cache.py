@@ -45,18 +45,20 @@ class RetainedViewTests(unittest.TestCase):
         self.assertIs(a._reader, c._reader)
         self.assertIs(a._presentation, c._presentation)
 
-    def test_budget_pulse_skips_the_sole_model_then_evicts_in_switch_order(self):
+    def test_budget_pulse_refreshes_current_bytes_then_evicts_in_switch_order(self):
         views = ConversationViews(capacity=5)
         self.addCleanup(views.close)
         evicted = []
         views.evicted.connect(evicted.append)
         first = views.select('first')
         first.update([{'role': 'user', 'text': 'one'}])
+        first_size = first.retainedBytes()
         with patch.object(first, 'retainedBytes', wraps=first.retainedBytes) as measure:
             views._trim_current()
-            measure.assert_not_called()
-            views.select('second')
             measure.assert_called_once()
+        self.assertEqual(views.model_bytes['first'], first_size)
+        self.assertEqual(evicted, [])
+        views.select('second')
         views.select('third')
         self.assertIs(views.select('first'), first)
         retained = views.retained_bytes()
