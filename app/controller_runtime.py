@@ -121,6 +121,12 @@ class PiControllerMixin:
     def _restart_pi(self):
         if getattr(self, '_slash_commands', None):
             self._slash_commands.invalidate()
+        record = self._view
+        provider = next((row for row in self.store.data["providers"] if row["id"] == record.provider), None)
+        if not record.busy and provider and any(
+                row["alias"] == record.model and row.get("hidden") is True for row in provider["models"]):
+            record.provider = self.store.data["selectedProvider"]
+            record.model = self.store.data["selectedModel"]
         for record in self._pool.records.values():
             if not record.busy:
                 record.context_usage = {}
@@ -278,7 +284,7 @@ class PiControllerMixin:
             blockedTools=record.blocked_tools,
             docsDir=str(self.store.directory / "agent-docs"),
             boundWidgetTools=self._desktop_plugins.widget_tools.active(record),
-            legacyHistory=record.history if not record.file else [], models=self.gateway.models(), agent=agent,
+            legacyHistory=record.history if not record.file else [], models=self.gateway.models(include_hidden=True), agent=agent,
             auxiliaryVision=self._auxiliary_vision(),
             permissionMode=agent.get("toolPermissionMode", "auto"), language=self.language,
             windowsSandbox=sandbox.policy() if sandbox is not None else {"enabled": False},
@@ -288,6 +294,13 @@ class PiControllerMixin:
             generation=generation_config(self.store.data), remoteNetwork=network_config(self.store),
             remoteWorkspaceEnabled=self.store.data['desktop']['remoteWorkspaceEnabled'],
             mcpEnv=self._mcp_environment(record.workspace), webview=webview_configuration(self.store.data.get('desktop')), loopReview=True)
+        if self._cowork.image_paths_only(record):
+            visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
+            payload['auxiliaryVision']['ocrFallback'] = {
+                'targets': [row for row in self.auxiliaryVisionModels
+                            if (row['providerId'], row['model']) in visible_models],
+                'canConfigure': self._cowork.allows_desktop_control(record),
+            }
         remote_workspace = self._remote_project_for_workspace(record.workspace)
         if remote_workspace:
             Path(record.workspace).mkdir(parents=True, exist_ok=True)
@@ -326,6 +339,8 @@ class PiControllerMixin:
             payload.update(self._cowork.runtime_config(record, agent))
             if record.initial_title and not record.file:
                 payload['initialSessionTitle'] = record.initial_title
+        elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
+            payload['webToolScope'] = self._cowork.webNetwork.coding_scope
         if record.terminal_owned:
             payload.update(terminalOwned=True, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
@@ -402,9 +417,9 @@ class PiControllerMixin:
             self.toast.emit(str(error))
             if record.messages and record.messages[-1].get("role") == "assistant" and not record.messages[-1]["text"] and record.messages[-1].get("customType") != "umeko-compaction":
                 record.messages[-1].update(text=str(error), error=True)
-            self.chatChanged.emit()
+            self._refresh_chat()
             return False
-        self.chatChanged.emit()
+        self._refresh_chat()
         self.piCommandStarted.emit(record, action)
         return True
 
@@ -505,7 +520,7 @@ class PiControllerMixin:
                 self.attachmentsChanged.emit()
                 self.editorText.emit("")
             self._save_session()
-            self.transcriptChanged.emit()
+            self._refresh_transcript()
             return True
         if record.task_attempt:
             self._task_records.finish(record, "failed", "Pi 未能启动尝试")
@@ -544,13 +559,17 @@ class PiControllerMixin:
             self.editorText.emit(record.draft)
 
     def _publish_stream(self):
-        if not self._closing:
-            self._stream_projection = True
-            try:
-                self.chatChanged.emit()
-            finally:
-                self._stream_projection = False
-            self.transcriptChanged.emit()
+        if self._closing:
+            return
+        if self._presentation_paused:
+            self._presentation_pending = True
+            return
+        self._stream_projection = True
+        try:
+            self.chatChanged.emit()
+        finally:
+            self._stream_projection = False
+        self._refresh_transcript()
 
     def _update_pi_resources(self, record, resources):
         resources = merge_resources(record.resources, resources, record.pi_capabilities)
@@ -644,7 +663,7 @@ class PiControllerMixin:
                 record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在分阶段继续' if record.action == 'staged-continue' else '正在生成' if record.phase == 'running' else '正在处理'
                 self._write_first_warm_command(record, command)
                 if visible:
-                    self.chatChanged.emit()
+                    self._refresh_chat()
             self._subagents.process_ready(record)
             self._side_chat.process_ready(record)
             return
@@ -675,7 +694,7 @@ class PiControllerMixin:
                     record.stop_detail = '未能确认剩余进程'
                 if visible and record.stop_detail:
                     self.toast.emit(record.stop_detail)
-            self.chatChanged.emit()
+            self._refresh_chat()
             return
         if getattr(record, "task_attempt", 0):
             self._task_records.observe(record, event)
@@ -689,7 +708,10 @@ class PiControllerMixin:
             self._subagents.handle(record, event)
             return
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
+            was_active = record.subagents_active
             self._subagents.handle(record, event)
+            if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
+                self._provider_plugins.packageActivityChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
             if archived and record is not self._view and not self._pool.protected(record):
                 self._pool._clear_body(record)
@@ -698,16 +720,16 @@ class PiControllerMixin:
             self._pool.trim()
             return
         if kind == 'umeko_request':
-            if record.cowork and not self._cowork.allows_desktop_control(record):
-                self._write_pi({"type": "umeko_response", "id": event.get("id"),
-                                "result": {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}}, record)
-                return
             def respond(result):
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
             if request['operation'] == 'widget_tools.call':
                 result = self._desktop_plugins.widget_tools.call(record, request['arguments'], respond)
+            elif record.cowork and not self._cowork.allows_desktop_control(record):
+                result = {"ok": False, "error": "This Cowork role has not enabled umeko_desktop"}
+            elif record.cowork and request['operation'] == 'cowork.skills.import':
+                result = self._cowork.import_agent_skill(record, request['arguments'], respond)
             else:
                 result = self._umeko_control.execute(request, record, reply=respond)
             if result is not None:
@@ -1130,14 +1152,17 @@ class PiControllerMixin:
             record.body_dirty = True
             record.projection_dirty_from = min(dirty, record.projection_dirty_from) if record.projection_dirty_from is not None else dirty
         if visible and kind in ("delta", "thinking_delta"):
-            if not self._streaming_timer.isActive(): self._streaming_timer.start()
+            if self._presentation_paused:
+                self._presentation_pending = True
+            elif not self._streaming_timer.isActive():
+                self._streaming_timer.start()
             return
         if visible:
             self._streaming_timer.stop()
         if visible or kind in ("ready", "session", "state", "done", "exit", "ui_request"):
-            self.chatChanged.emit()
+            self._refresh_chat()
         if transcript and visible:
-            self.transcriptChanged.emit()
+            self._refresh_transcript()
 
     def _stop(self, record=None):
         record = record or self._view
@@ -1153,11 +1178,11 @@ class PiControllerMixin:
                 previous = record.projection_dirty_from
                 record.projection_dirty_from = min(start, previous) if previous is not None else start
                 if record is self._view:
-                    self.transcriptChanged.emit()
+                    self._refresh_transcript()
             self._pool.write(record, {"type": "abort"})
             record.approval = {}
             self.approvalChanged.emit()
-            self.chatChanged.emit()
+            self._refresh_chat()
 
             def finish_unresponsive_stop():
                 if self._closing or record.stop_token != token:

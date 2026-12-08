@@ -34,6 +34,7 @@ from .workspace_executor import WorkspaceExecutor
 from .legacy_history import is_history_only
 from .transcripts import preview
 from .chat_model import ChatModel
+from .sidebar_model import SidebarModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
 from .model_context import context_suggestion
@@ -49,6 +50,7 @@ from .pi_management import PiManagement
 from .message_attachments import split_attachments
 from .app_about import AppAbout
 from .themes import BASES, LIMIT as THEME_LIMIT, theme_library, read_theme
+from .theme_packages import prepare_theme_package
 from .session_preview import SessionPreview
 from .session_files import SessionFiles
 from .document_preview import DocumentPreview
@@ -79,6 +81,12 @@ GREETINGS = (
 
 
 class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, CommonProvidersMixin, PreferencesMixin, PiControllerMixin, QObject):
+    # Presentation gating state. Set here so tests that construct the
+    # controller without __init__ (Controller.__new__) can call the gated
+    # refresh helpers before the flags are assigned.
+    _presentation_paused = False
+    _presentation_pending = False
+    _streaming_was_active = False
     changed = Signal()
     agentResourcesChanged = Signal()
     appearanceChanged = Signal()
@@ -95,6 +103,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     _remoteStateArrived = Signal(object)
     _remoteOpCompleted = Signal(str, str, object)
     auxiliaryVisionSettingsChanged = Signal()
+    presentationPausedChanged = Signal(bool)
 
     @Property('QVariantList', constant=True)
     def imageProviderPresets(self):
@@ -130,6 +139,48 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantMap', notify=desktopSettingsChanged)
     def desktopSettings(self):
         return dict(self.store.data['desktop'])
+
+    @Property(bool, notify=presentationPausedChanged)
+    def presentationPaused(self):
+        return self._presentation_paused
+
+    def _refresh_chat(self):
+        if self._presentation_paused:
+            self._presentation_pending = True
+            return
+        self.chatChanged.emit()
+
+    def _refresh_transcript(self):
+        if self._presentation_paused:
+            self._presentation_pending = True
+            return
+        self.transcriptChanged.emit()
+
+    @Slot(bool)
+    def setPresentationPaused(self, paused):
+        """Gate QML-facing refresh work while nothing can be presented.
+
+        Record state keeps updating normally; only the streaming timer and the
+        chatChanged/transcriptChanged emissions are deferred, and one catch-up
+        refresh runs when the display returns.
+        """
+        paused = bool(paused)
+        if paused == self._presentation_paused:
+            return
+        self._presentation_paused = paused
+        if paused:
+            self._streaming_was_active = self._streaming_timer.isActive()
+            self._streaming_timer.stop()
+        else:
+            pending = self._presentation_pending
+            self._presentation_pending = False
+            if pending:
+                self._publish_stream()
+            if self._streaming_was_active:
+                self._streaming_was_active = False
+                if not self._closing:
+                    self._streaming_timer.start()
+        self.presentationPausedChanged.emit(paused)
 
     @Property(bool, constant=True)
     def packagedCliAvailable(self):
@@ -303,6 +354,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
         super().__init__(parent)
         self.root = root
+        self._presentation_paused = False
+        self._presentation_pending = False
+        self._streaming_was_active = False
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
         self._owns_profile_lock = owns_profile_lock
@@ -342,6 +396,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._viewport_save.timeout.connect(self.store.save)
         self.adapter = load_adapter(self.store.directory)
         self._provider_plugins = ProviderPlugins(self)
+        self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
+        self.changed.connect(self._provider_plugins.packageActivityChanged)
         self.gateway = Gateway(self.store, self.adapter, self._provider_plugins)
         self.gateway.diagnostics.changed.connect(self.changed.emit)
         self.private_token = secrets.token_urlsafe(40)
@@ -381,6 +437,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pi_warmup.setInterval(350)
         self._pi_warmup.timeout.connect(self._warm_active_pi)
         self._last_sidebar_rows = None
+        self._project_model = SidebarModel(self)
         self._project_workspace_keys = {}
         self._stream_projection = False
         self.chatChanged.connect(self._update_chat_model)
@@ -568,7 +625,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # Keep a valid historical selection; otherwise use the current selection.
         available = [(p["id"], m["alias"]) for p in self.store.data["providers"]
                      if p["api"] not in MULTIMODAL_APIS and (p["api"] != "internal" or getattr(self.gateway.adapter, "ready", True))
-                     for m in p["models"]]
+                     for m in p["models"] if m.get("hidden") is not True]
         if self.modelGroupReady:
             available.append(GROUP_SELECTION)
         historical = record.pending_selection or (record.provider, record.model)
@@ -593,7 +650,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._cowork.view_changed(previous)
         if previous_approval != self._dangerous_allowed(record) or any(self.store.data.get(key) != value for key, value in previous_configuration.items()):
             self.changed.emit()
-        self.chatChanged.emit()
+        self._refresh_chat()
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
         self.editorText.emit(record.draft)
@@ -619,6 +676,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         rows = self._project_rows()
         if rows != self._last_sidebar_rows:
             self._last_sidebar_rows = rows
+            self._project_model.update(rows)
             self.sidebarChanged.emit()
 
     @Property(QObject, notify=messageModelChanged)
@@ -692,7 +750,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if visible:
             self._mark_read(self._view)
             self.store.save()
-            self.chatChanged.emit()
+            self._refresh_chat()
 
     @Slot(str)
     def setDraft(self, text):
@@ -1151,11 +1209,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantList", notify=sidebarChanged)
     def projectRows(self):
-        # QML reads this from the list model and highlight bindings. A read
+        # QML reads this from the selection and drag bindings. A read
         # must not repeat filesystem canonicalization or rebuild the catalog.
+        self._ensure_project_rows()
+        return self._last_sidebar_rows
+
+    def _ensure_project_rows(self):
         if self._last_sidebar_rows is None:
             self._last_sidebar_rows = self._project_rows()
-        return self._last_sidebar_rows
+            self._project_model.update(self._last_sidebar_rows)
+
+    @Property(QObject, constant=True)
+    def projectModel(self):
+        self._ensure_project_rows()
+        return self._project_model
 
     def _project_workspace_key(self, path):
         key = self._project_workspace_keys.get(path)
@@ -1224,7 +1291,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot()
     def toggleArchived(self):
         self._show_archived = not self._show_archived
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot(str, str)
     def togglePinned(self, kind, item_id):
@@ -1232,7 +1299,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if item is not None:
             item["pinned"] = not item.get("pinned", False)
             self.store.save()
-            self.chatChanged.emit()
+            self._refresh_chat()
 
     def _clear_current(self):
         if self._view.cowork:
@@ -1261,7 +1328,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and record and not self._pool.protected(record):
             self._pool._clear_body(record)
         self.store.save()
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot(str, bool)
     def archiveProject(self, project_id, archived):
@@ -1282,7 +1349,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if record.id in ids and not self._pool.protected(record):
                     self._pool._clear_body(record)
         self.store.save()
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Property(QObject, constant=True)
     def sessionFiles(self):
@@ -1313,7 +1380,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             project["name"] = title
             self.store.save()
             self.changed.emit()
-            self.chatChanged.emit()
+            self._refresh_chat()
 
     @Slot(str, str)
     def renameSession(self, session_id, title):
@@ -1357,7 +1424,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if session_id in self._management_jobs or session_id in self._session_files.pending:
             return
         self._management_jobs.add(session_id)
-        self.chatChanged.emit()
+        self._refresh_chat()
         def execute():
             from .windows_job import run_managed
             result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--session-action"],
@@ -1388,7 +1455,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         projects[:] = ordered
         self.store.save()
-        self.chatChanged.emit()
+        self._refresh_chat()
         return True
 
     @Slot(str)
@@ -1397,7 +1464,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._collapsed_projects.remove(project_id)
         else:
             self._collapsed_projects.add(project_id)
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot(str)
     def openProject(self, project_id):
@@ -1854,7 +1921,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _dangerous_allowed(self, record):
         if record.history_only: return False
         meta = self.store.data["sessionMeta"].get(record.id, {})
-        if not record.id or record.global_agent or record.cowork or meta.get("archived") or meta.get('pluginSession'):
+        if (not record.id or record.global_agent or record.cowork and not self._cowork.uses_main_tools(record)
+                or meta.get("archived") or meta.get('pluginSession')):
             return False
         return meta.get("dangerousAllowed") is True
 
@@ -1878,6 +1946,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         category = self._view.approval.get("dangerCategory")
         meta = self.store.data["sessionMeta"].get(self._view.id, {})
         return bool(self._view.id and not self._view.global_agent and not meta.get("archived") and not meta.get('pluginSession')
+                    and (not self._view.cowork or self._cowork.uses_main_tools(self._view))
                     and self._view.approval.get("method") == "confirm"
                     and type(category) is int and 1 <= category <= 7)
 
@@ -2128,7 +2197,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.operation = True
         job_name = "mcp-save:" + record.key
         self._mcp_jobs[job_name] = (record, scope, record.workspace)
-        self.chatChanged.emit()
+        self._refresh_chat()
         global_raw = raw if scope == "global" else self.readMcp("global")
         project_raw = raw if scope == "project" else self.readMcp("project") if record.workspace else '{"mcpServers":{}}'
         def save():
@@ -2186,7 +2255,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record = self._view
         if (scope == 'global' or record.workspace == workspace) and record.model and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
-        self.chatChanged.emit()
+        self._refresh_chat()
 
     @Slot()
     def pollCapabilities(self):
@@ -2602,15 +2671,36 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def themeStyle(self):
         return next((row for row in self.customThemes if row['id'] == self.store.data['theme']), {})
 
+    def _theme_config(self, item):
+        rows = theme_library(self.store.data.get('themes'))
+        if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
+            raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
+        return {'themes': [row for row in rows if row['id'] != item['id']] + [item],
+                'theme': 'custom:' + item['id'], 'dark': item['base'] == 'dark'}
+
+    def import_theme_package(self, path, completed):
+        def finish(error):
+            if error:
+                self.toast.emit('主题导入失败：' + error)
+            else:
+                self.changed.emit()
+                self.toast.emit('主题和聊天背景已导入')
+            completed(error)
+
+        def prepare(directory):
+            return prepare_theme_package(path, directory)
+
+        self.chatWallpaper.prepare_replacement(prepare, finish, self._theme_config)
+
     @Slot(str, result=bool)
     def importTheme(self, url):
         previous = dict(self.store.data)
         try:
-            item = read_theme(QUrl(url).toLocalFile() or url)
-            rows = theme_library(self.store.data.get('themes'))
-            if not any(row['id'] == item['id'] for row in rows) and len(rows) >= THEME_LIMIT:
-                raise ValueError('最多保存 32 个自定义主题，请先删除不需要的主题')
-            self.store.data.update(themes=[row for row in rows if row['id'] != item['id']] + [item], theme='custom:' + item['id'], dark=item['base'] == 'dark')
+            path = Path(QUrl(url).toLocalFile() or url)
+            if path.suffix.lower() == '.zip':
+                self.import_theme_package(path, lambda error: None)
+                return True
+            self.store.data.update(self._theme_config(read_theme(path)))
             self.store.save()
         except (OSError, ValueError, RuntimeError) as error:
             self.store.data = previous
@@ -2694,7 +2784,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if routing not in GROUP_ROUTING:
                 return False
             allowed = {member_key(row): {"off", *row["levels"]} for row in settings["choices"]}
-            allowed.update((member_key(row), {row["effort"]}) for row in settings["members"] if not row["available"])
+            allowed.update((member_key(row), {"off", *row["levels"]} if row["available"] else {row["effort"]})
+                           for row in settings["members"])
             seen, members = set(), []
             for row in requested:
                 if not isinstance(row, dict) or any(not isinstance(row.get(key), str) for key in ("provider", "model", "effort")):
@@ -2765,7 +2856,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.store.save()
         self.reasoningDetectionChanged.emit()
         self.changed.emit()
-        self.chatChanged.emit()
+        self._refresh_chat()
         self.contextUsageChanged.emit()
 
     @Property(bool, notify=chatChanged)
@@ -3239,7 +3330,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.tail_characters = sum(len(message.get('text', '')) + len(message.get('thinking', '')) for message in record.messages)
                 record.body_dirty = True
                 if record is self._view:
-                    self.chatChanged.emit()
+                    self._refresh_chat()
                     self._chat_model.viewportChanged.emit()
                 self._pool.trim_bodies()
             elif not result['ok'] and not self._closing:
@@ -3258,7 +3349,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("MCP 配置已保存，正在由 Pi 重新加载")
             else:
                 self.toast.emit(str(result["value"]))
-            self.chatChanged.emit()
+            self._refresh_chat()
         elif name.startswith("session-action:"):
             self._management_jobs.discard(name.split(":", 1)[1])
             if result["ok"]:
@@ -3279,14 +3370,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit("会话已导出" if value["action"] == "export" else "会话已重命名")
             else:
                 self.toast.emit(str(result["value"]))
-            self.chatChanged.emit()
+            self._refresh_chat()
         elif name == "index":
             if result["ok"]:
                 native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
                 self._merge_native_sessions(native)
                 self.store.save()
                 self._save_session()
-                self.chatChanged.emit()
+                self._refresh_chat()
             self._schedule_transcript_warmup()
         elif name == "check":
             self._kernel_busy = False
