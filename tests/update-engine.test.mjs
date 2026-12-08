@@ -835,6 +835,17 @@ test('a failed installer job of another edition keeps its copied application',as
   assert.equal(await fs.readFile(path.join(directory,'installer-runtime','app'),'utf8'),'copied app');
 });
 
+test('startup cleanup keeps a failed job from another repository when none is specified',async t=>{
+  const {job,context}=await cleanupFixture(t);
+  const directory=path.join(context.updatesDir,randomUUID().replaceAll('-',''));
+  const runtime=path.join(directory,'installer-runtime');
+  await fs.mkdir(runtime,{recursive:true});
+  await fs.writeFile(path.join(runtime,'app'),'copied app');
+  await fs.writeFile(path.join(directory,'job.json'),JSON.stringify({...job,cache:directory,repo}));
+  await cleanupStartup(context,{log:()=>{}});
+  assert.equal(await fs.readFile(path.join(runtime,'app'),'utf8'),'copied app');
+});
+
 test('cleanup does not follow directory links at runtime copies or deletion markers',async t=>{
   const f=await cleanup113Fixture(t), outside=path.join(f.base,'outside');
   await fs.mkdir(outside);await fs.writeFile(path.join(outside,'settings.json'),'keep');

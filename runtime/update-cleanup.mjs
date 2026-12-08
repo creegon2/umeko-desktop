@@ -54,8 +54,7 @@ async function lastActivity(directory, ignore=[]) {
     .map(file=>fs.lstat(file).then(stat=>stat.mtimeMs)));
   return Math.max(...times);
 }
-function matchingArchive(name, context, info) {
-  const repo=context.repo || 'umeko-desktop';
+function matchingArchive(name, repo, info) {
   const match=repo==='umeko-desktop' ? /^Umeko-(\d+\.\d+\.\d+)-((?:windows|macos|linux)-(?:x64|arm64))-[a-f0-9]{7,40}(?:-\d+)?\.(?:zip|tar(?:-\d+)?\.gz)$/.exec(name) :
     /^UmekoCpp-v(\d+\.\d+\.\d+)(-minimal)?-((?:windows|macos|linux)-(?:x64|arm64))(?:-\d+)?\.(?:zip|tar(?:-\d+)?\.gz)$/.exec(name);
   if(!match || !noNewer(match[1],info.version))return false;
@@ -166,6 +165,7 @@ async function canonical(file) {
 }
 
 export async function cleanupStartup(context, options={}) {
+  const repo=context.repo || 'umeko-desktop';
   const budget={left:options.retryBudget ?? cleanupRetryBudget};
   const remove=options.remove || (file=>removeTree(file,options.rm,undefined,budget));
   const log=options.log || (value=>process.stderr.write(JSON.stringify(value)+'\n'));
@@ -239,12 +239,12 @@ export async function cleanupStartup(context, options={}) {
         let ready;try{ready=await read(file+'.ready');}catch(error){if(error.code!=='ENOENT')throw error;}
         // A completed replacement can still have a live installer holding its helper files.
         const live=alive(job.parentPid) || alive(ready?.pid);
-        if(live || !noNewer(job.version,info.version) ||
-            job.edition && job.edition!==info.edition || job.repo && context.repo && job.repo!==context.repo ||
+        const sameEditionAndRepo=(!job.edition || job.edition===info.edition) && (!job.repo || job.repo===repo);
+        if(live || !noNewer(job.version,info.version) || !sameEditionAndRepo ||
             !result && await lastActivity(directory)>=staleCutoff) {
           // A failed job keeps its receipt and log, not the copied application. Its
           // package stays for a retry only while it is newer than this version.
-          const failed=!result && !live && !(job.edition && job.edition!==info.edition) && !(job.repo && context.repo && job.repo!==context.repo);
+          const failed=!result && !live && sameEditionAndRepo;
           for(const value of [directory,failed && noNewer(job.version,info.version)?null:job.archive,failed?null:job.stage,result?.backup])
             if(value)protectedPaths.push(await canonical(value));
           if(failed)runtimes.push(directory);
@@ -337,7 +337,7 @@ export async function cleanupStartup(context, options={}) {
       } catch(error) {note('failed',directory,error);}
     }
     if(!downloading) {
-      for(const entry of await entries(downloads))if(entry.isFile() && matchingArchive(entry.name,context,info)) {
+      for(const entry of await entries(downloads))if(entry.isFile() && matchingArchive(entry.name,repo,info)) {
         const file=path.join(downloads,entry.name);
         if((await fs.stat(file)).mtimeMs<cutoff)await erase(file,downloads,packageName);
       }
