@@ -1362,6 +1362,8 @@ async function forkSession(entryId, options) {
 }
 
 async function state() {
+  const measure = Boolean(process.env.UMEKO_P824_TIMINGS);
+  const projectionStarted = measure ? performance.now() : 0;
   const session = runtime.session, manager = session.sessionManager;
   const branch = manager.getBranch();
   const omittedRetries = retryOmissions(branch);
@@ -1420,16 +1422,25 @@ async function state() {
     });
     return row;
   }).filter(row => row.text || row.thinking || row.tools?.length || row.backgroundJobs?.length || row.customType === "umeko-compaction"));
+  const timings = measure ? {messages_ms: performance.now() - projectionStarted, list_all_ms: 0} : undefined;
   const file = manager.getSessionFile();
   emit({ type: "state", session: { id: manager.getSessionId(), file: file && existsSync(file) ? file : undefined,
     title: manager.getSessionName() || messages.find(m => m.role === "user")?.text.slice(0, 28) || "新会话", workspace: manager.getCwd() },
     messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
-    resources: await capabilities(),
+    resources: timings ? await measuredCapabilities(timings) : await capabilities(),
+    ...(timings ? {p824Timing: timings} : {}),
     contextUsage: contextUsage(session),
     leafId: manager.getLeafId(),
     tree: paged || config.globalCoordinator ? [] : branch.filter(e => e.type === "message").map(e => ({ id: e.id, role: e.message.role, text: textOf(e.message.content).slice(0, 80) })),
     ...(paged ? {indexedHistory:{leafId:manager.getLeafId(), totalMessages:candidates.length}} : {}),
   });
+}
+
+async function measuredCapabilities(timings) {
+  const started = performance.now();
+  const resources = await capabilities();
+  timings.capabilities_ms = performance.now() - started;
+  return resources;
 }
 
 async function capabilities() {
