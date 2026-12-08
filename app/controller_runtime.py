@@ -615,11 +615,11 @@ class PiControllerMixin:
     def _handle_pi_event(self, record, event):
         path = os.environ.get('UMEKO_P824_TIMINGS')
         if not path:
-            return self._apply_pi_event(record, event)
+            return PiControllerMixin._apply_pi_event(self, record, event)
         kind = event.get('type')
         timings = event.get('p824Timing') if kind == 'state' else None
         received_at = time.perf_counter_ns() if timings else None
-        result = self._apply_pi_event(record, event)
+        result = PiControllerMixin._apply_pi_event(self, record, event)
         if received_at is not None:
             state_ms = (time.perf_counter_ns() - received_at) / 1_000_000
             if not hasattr(self, '_p824_state_timings'):
