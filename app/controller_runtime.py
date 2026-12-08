@@ -613,6 +613,30 @@ class PiControllerMixin:
                     presentation.previewRequested.emit({**item, 'kind': kind})
 
     def _handle_pi_event(self, record, event):
+        path = os.environ.get('UMEKO_P824_TIMINGS')
+        if not path:
+            return self._apply_pi_event(record, event)
+        kind = event.get('type')
+        timings = event.get('p824Timing') if kind == 'state' else None
+        received_at = time.perf_counter_ns() if timings else None
+        result = self._apply_pi_event(record, event)
+        if received_at is not None:
+            state_ms = (time.perf_counter_ns() - received_at) / 1_000_000
+            if not hasattr(self, '_p824_state_timings'):
+                self._p824_state_timings = {}
+            self._p824_state_timings[id(record)] = (received_at, state_ms, timings)
+        elif kind in ('done', 'exit'):
+            stored = getattr(self, '_p824_state_timings', {}).pop(id(record), None)
+            if stored and kind == 'done':
+                started, state_ms, bridge = stored
+                finished = time.perf_counter_ns()
+                receipt = {**bridge, 'state_received_ns': started, 'done_ns': finished,
+                           'state_handling_ms': state_ms, 'state_to_done_ms': (finished - started) / 1_000_000}
+                with open(path, 'a', encoding='utf-8') as file:
+                    file.write(json.dumps(receipt) + '\n')
+        return result
+
+    def _apply_pi_event(self, record, event):
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
