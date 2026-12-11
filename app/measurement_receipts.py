@@ -13,7 +13,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtQuick import QQuickItem
 from shiboken6 import getCppPointer
 
-from . import math_render, native_core
+from . import math_render, native_core, syntax_highlight
 from .chat_model import ChatModel
 from .transcript_index import memory_weight
 
@@ -140,26 +140,53 @@ def qt_objects(app, engine, controller):
                             ('chat_models', 'chat_row_delegates', 'subagent_panes', 'subagent_models')}
 
 
+def presentation_cache_sizes(cache, name):
+    html_bytes = 0
+    seen = set()
+    with cache.lock:
+        for blocks, _ in cache.items.values():
+            for block in blocks:
+                html = block.get('html')
+                if html is not None and id(html) not in seen:
+                    seen.add(id(html))
+                    html_bytes += sys.getsizeof(html)
+        return {f'{name}_bytes': cache.weight, f'{name}_limit_bytes': cache.limit,
+                f'{name}_html_bytes': html_bytes}
+
+
+def disk_cache_files(cache):
+    files = {}
+    for name, suffix in (('db', ''), ('wal', '-wal'), ('shm', '-shm')):
+        try:
+            files[name] = Path(str(cache.path) + suffix).stat().st_size
+        except FileNotFoundError:
+            files[name] = 0
+    return files
+
+
 def cache_sizes(controller):
     views = controller._conversation_views
     agents = controller._subagents
     math = math_render._shared
     child = agents.model
+    highlight = syntax_highlight._service
     caches = {
         'transcript_cache_bytes': controller.transcripts.cache.weight,
-        'history_presentation_bytes': views.presentation.cache.weight,
-        'history_presentation_limit_bytes': views.presentation.cache.limit,
+        **presentation_cache_sizes(views.presentation.cache, 'history_presentation'),
         'chat_prepared_graph_bytes': memory_weight(tuple(view._prepared for view in views.models.values())),
-        'subagent_history_presentation_bytes': child._presentation.cache.weight,
-        'subagent_history_presentation_limit_bytes': child._presentation.cache.limit,
+        **presentation_cache_sizes(child._presentation.cache, 'subagent_history_presentation'),
         'subagent_prepared_graph_bytes': memory_weight(child._prepared),
         'subagent_projections_graph_bytes': memory_weight(agents._projection_cache),
         'subagent_history_graph_bytes': memory_weight(agents._history_cache),
         'subagent_history_entries': len(agents._history_cache),
         'session_meta_graph_bytes': memory_weight(controller.store.data['sessionMeta']),
+        'syntax_highlight_cache_bytes': highlight.weight if highlight is not None else 0,
+        'syntax_highlight_cache_entries': len(highlight.cache) if highlight is not None else 0,
         'native_core_library_cache_entries': native_core._library.cache_info().currsize,
-        'native_core_markdown_cache_bytes': None,
-        'native_core_latex_cache_bytes': None,
+        # Rust produces a temporary HTML buffer. Python retains the decoded HTML
+        # in HistoryPresentation and owns the formula caches below.
+        'native_core_markdown_cache_bytes': 0,
+        'native_core_latex_cache_bytes': 0,
     }
     if math is not None:
         with math.lock:
@@ -169,6 +196,9 @@ def cache_sizes(controller):
             caches['math_image_bytes'] = math.cache.size
         with math.selected.lock:
             caches['math_selected_image_bytes'] = math.selected.size
+        if math.disk_cache is not None:
+            caches['math_disk_cache_files'] = disk_cache_files(math.disk_cache)
+            caches['math_disk_cache_payload_limit_bytes'] = math.disk_cache.limit_bytes
     return caches
 
 
