@@ -10,11 +10,21 @@ FocusScope {
     property string validationError: ""
     property string searchedContext: ""
     readonly property bool compactHeader: width < Theme.control(235)
+    // Cowork searches every conversation of its instances; the Cowork home
+    // has no open conversation, so it offers only that scope.
+    readonly property bool coworkScope: backend.cowork.active
+    readonly property bool coworkHome: coworkScope && !backend.cowork.activeRole
+    onCoworkHomeChanged: if (coworkHome) scope.currentIndex = 0
     signal backRequested()
     signal dismissRequested()
     signal resultRequested(int row)
     signal newChatRequested()
-    function contextKey() { return (backend.config.workspace || "") + (scope.currentIndex === 1 ? "/" + backend.activeSession : "") }
+    function contextKey() { return (coworkScope ? "cowork:" : backend.config.workspace || "") + (scope.currentIndex === 1 ? "/" + backend.activeSession : "") }
+    function presetQuery(text) {
+        if (!text) return
+        searchInput.text = text
+        searchedContext = ""
+    }
     function focusSearch() {
         if (searchInput.text.trim() && searchedContext !== contextKey()) execute()
         searchInput.forceActiveFocus(); searchInput.selectAll()
@@ -117,7 +127,7 @@ FocusScope {
         }
         RowLayout {
             width: parent.width; spacing: 5
-            SearchCombo { id: scope; objectName: "searchScope"; Layout.fillWidth: true; model: [I18n.t("当前项目"),I18n.t("当前会话")]; onActivated: debounce.restart() }
+            SearchCombo { id: scope; objectName: "searchScope"; Layout.fillWidth: true; model: root.coworkHome ? [I18n.t("全部 Cowork 会话")] : root.coworkScope ? [I18n.t("全部 Cowork 会话"), I18n.t("当前会话")] : [I18n.t("当前项目"),I18n.t("当前会话")]; onActivated: debounce.restart() }
             SearchAction { objectName: "searchFiltersButton"; glyph: root.filtersOpen ? "chevron-up" : "more"; checked: root.filtersOpen; hint: I18n.t("搜索筛选"); onClicked: root.filtersOpen = !root.filtersOpen }
         }
         Column {
@@ -139,7 +149,7 @@ FocusScope {
         }
         Text { font.family: Theme.fontFamily;
             width: parent.width; wrapMode: Text.Wrap; color: root.validationError || root.service.error ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(10, visible)
-            text: root.validationError || I18n.t(root.service.error) || (root.service.phase === "stopped" ? I18n.t("搜索已停止") : root.service.count > 0 ? root.service.count + " " + I18n.t("个匹配，来自") + " " + root.service.conversationCount + " " + I18n.t("个会话") : !root.service.busy && root.service.query ? I18n.t("未找到匹配结果") : I18n.t("在当前项目的聊天正文中搜索"))
+            text: root.validationError || I18n.t(root.service.error) || (root.service.phase === "stopped" ? I18n.t("搜索已停止") : root.service.count > 0 ? root.service.count + " " + I18n.t("个匹配，来自") + " " + root.service.conversationCount + " " + I18n.t("个会话") : !root.service.busy && root.service.query ? I18n.t("未找到匹配结果") : root.coworkScope ? I18n.t("在全部 Cowork 会话的正文中搜索") : I18n.t("在当前项目的聊天正文中搜索"))
         }
         Text { font.family: Theme.fontFamily; width: parent.width; wrapMode: Text.Wrap; visible: root.service.limitHit; text: I18n.t("已达到 20,000 条结果上限，请缩小搜索范围"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
         Text { font.family: Theme.fontFamily; width: parent.width; wrapMode: Text.Wrap; visible: root.service.skipped > 0; text: I18n.t("部分会话暂时无法读取，请刷新重试"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }

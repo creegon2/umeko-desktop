@@ -55,6 +55,7 @@ class Cowork(QObject):
     typesChanged = Signal()
     resourcesChanged = Signal()
     launchChanged = Signal()
+    sidebarViewChanged = Signal()
     createRequested = Signal(str, str)
     taskRequested = Signal(str)
     skillImportFinished = Signal('QStringList')
@@ -84,6 +85,7 @@ class Cowork(QObject):
         self._launch_type = ''
         self._launch_folder = ''
         self._collapsed_types = set()
+        self._expanded_types = set()
         self._rows = []
         self._recent = []
         self._rows_model = SidebarModel(self)
@@ -107,6 +109,7 @@ class Cowork(QObject):
         self._error = ''
         self._web = CoworkWeb(self)
         self._load()
+        self._load_sidebar_state()
         self._study = CoworkStudy(self)
         self._managed_asset_skills = self.managed_asset_skills()
         self.b.localCapabilities.assetsChanged.connect(self.local_assets_changed)
@@ -350,16 +353,7 @@ class Cowork(QObject):
                                               'The default working folder is unavailable; choose a folder and try again'))
                                  if not self._launch_folder else
                                  self._local(('工作目录不存在，请重新选择', 'Choose an existing working folder')))
-            identifier = 'custom-' + uuid.uuid5(uuid.NAMESPACE_URL, 'umeko:cowork:quick:' + type_id + '\n' + folder).hex
-            if identifier not in self.profiles:
-                if len(self.profiles) >= MAX_INSTANCES:
-                    raise ValueError(self._local(('已达到 Coworker 实例上限', 'Coworker instance limit reached')))
-                self.profiles[identifier] = self._instance(identifier, type_id, category['name'], folder)
-                try:
-                    self._save()
-                except OSError:
-                    del self.profiles[identifier]
-                    raise
+            identifier = self._quick_instance(type_id, folder)
         except (OSError, ValueError) as error:
             self.b.toast.emit(str(error))
             return False
@@ -368,7 +362,7 @@ class Cowork(QObject):
         record.draft, record.attachments = text, source.attachments[:]
         name = ' '.join(text.split()) or (source.attachments[0].get('name', '') if source.attachments else '')
         record.initial_title = record.title = name[:48]
-        self._collapsed_types.discard(type_id)
+        self._set_collapsed(type_id, False)
         self.b._activate(record)
         # Keep inputs in the new conversation if the backend rejects the send.
         source.draft, source.attachments = '', []
@@ -531,64 +525,95 @@ class Cowork(QObject):
                 'starters': [self._local(value) for value in category['starters']],
                 'workspace': row.get('workspace') or str(self.default_workspace(identifier))}
 
+    GROUP_LIMIT = 5
+
     def refresh_rows(self):
+        """Build the Cowork sidebar rows for the feature view and the time view.
+
+        ``rows`` lists every feature with its conversations (also used by the
+        archive view); ``recent`` is the flat list sorted by activity.
+        """
         grouped = {}
         recent = []
-        has_sessions = set()
         saved_ids = set()
         archived_view = getattr(self.b, '_show_archived', False)
         metadata = self.b.store.data['sessionMeta']
         active = self.b._view
+        instance_counts = {}
+        for role in self.profiles.values():
+            instance_counts[role['typeId']] = instance_counts.get(role['typeId'], 0) + 1
+        default = self._default_folder_path() if any(count > 1 for count in instance_counts.values()) else ''
+        labels = {identifier: self._instance_label(role, default) for identifier, role in self.profiles.items()
+                  if instance_counts[role['typeId']] > 1}
         for session in self.b._sessions:
             identifier = session.get('cowork')
             role = self.profiles.get(identifier)
-            if role:
-                session_id = session['id']
-                saved_ids.add(session_id)
-                meta = metadata.get(session_id, {})
-                if bool(meta.get('archived')) == archived_view:
-                    has_sessions.add(identifier)
-                    children = grouped.setdefault(role['typeId'], [])
-                    row = {
-                        **self._conversation_row(role, session['workspace'], session['title']),
-                        'id': session_id, 'kind': 'session', 'archived': archived_view,
-                        'pinned': bool(meta.get('pinned')), 'selected': active.id == session_id,
-                        **self.b._session_flags(session_id),
-                    }
-                    if not archived_view:
-                        recent.append(row)
-                    if role['typeId'] not in self._collapsed_types:
-                        children.append(row)
+            if not role:
+                continue
+            session_id = session['id']
+            saved_ids.add(session_id)
+            meta = metadata.get(session_id, {})
+            if bool(meta.get('archived')) != archived_view:
+                continue
+            row = {
+                **self._conversation_row(role, session['workspace'], session['title']),
+                'id': session_id, 'kind': 'session', 'archived': archived_view,
+                'pinned': bool(meta.get('pinned')), 'selected': active.id == session_id,
+                **self.b._session_flags(session_id),
+            }
+            if not archived_view:
+                recent.append(row)
+            grouped.setdefault(role['typeId'], []).append(self._group_row(row, labels))
         self._visible_drafts = {}
+        drafts = {}
+        recent_drafts = []
         if not archived_view:
             for record in (*self._drafts.values(), active):
                 if record.cowork in self.profiles and not record.file and record.id not in saved_ids and (
                         record is active or record.initial_title or record.draft or record.attachments):
                     self._visible_drafts[record.cowork] = record
-            for identifier, role in self.profiles.items():
-                draft = self._visible_drafts.get(identifier)
-                if identifier not in has_sessions or draft:
-                    children = grouped.setdefault(role['typeId'], [])
-                    path = draft.workspace if draft else role['workspace'] or str(self.default_workspace(identifier))
-                    title = (draft.initial_title if draft else '') or self._local(role['name'])
-                    row = {
-                        **self._conversation_row(role, path, title),
-                        'id': identifier, 'kind': 'coworkDraft', 'selected': draft is active,
-                    }
-                    recent.append(row)
-                    if role['typeId'] not in self._collapsed_types:
-                        children.append(row)
-        rows = []
+            for identifier, record in self._visible_drafts.items():
+                role = self.profiles[identifier]
+                title = record.initial_title or self._local(('新会话', 'New conversation'))
+                row = {**self._conversation_row(role, record.workspace, title),
+                       'id': identifier, 'kind': 'coworkDraft', 'draft': True, 'selected': record is active}
+                recent_drafts.append(row)
+                drafts.setdefault(role['typeId'], []).append(self._group_row(row, labels))
+        filled, empty = [], []
         for type_id, category in self.categories.items():
-            if type_id not in grouped:
+            sessions = grouped.get(type_id, [])
+            if archived_view and not sessions:
                 continue
+            (filled if sessions else empty).append((type_id, category))
+        rows = []
+        for type_id, category in (*filled, *empty):
+            sessions = grouped.get(type_id, [])
+            pending = drafts.get(type_id, [])
             collapsed = type_id in self._collapsed_types
+            name = self._local(category['name'])
+            custom = bool(category.get('custom'))
             rows.append({'id': 'cowork-type:' + type_id, 'typeId': type_id, 'kind': 'coworkType', 'cowork': True,
-                         'title': self._local(category['name']),
-                         'glyph': category['icon'], 'collapsed': collapsed})
-            if not collapsed:
-                rows.extend(sorted(grouped[type_id], key=lambda child: not child.get('pinned', False)))
+                         'title': name, 'glyph': category.get('icon', 'spark'), 'tone': category.get('tone', 'blue'),
+                         'custom': custom, 'letter': name[:1] if custom else '',
+                         'collapsed': collapsed, 'count': len(sessions), 'empty': not sessions and not pending,
+                         'instanceCount': instance_counts.get(type_id, 0), 'archived': archived_view,
+                         'summary': self._group_summary(sessions) if collapsed else ''})
+            if collapsed:
+                continue
+            rows.extend(pending)
+            limited = type_id not in self._expanded_types
+            recent_ids = {row['id'] for row in sessions[:self.GROUP_LIMIT]}
+            shown = [row for row in sessions if row['id'] in recent_ids or row['pinned'] or row['selected']]
+            truncated = len(shown) < len(sessions)
+            visible = shown if limited else sessions
+            rows.extend(sorted(visible, key=lambda child: not child['pinned']))
+            if truncated:
+                rows.append({'id': 'cowork-more:' + type_id, 'typeId': type_id, 'kind': 'coworkMore', 'cowork': True,
+                             'count': len(sessions), 'expanded': not limited,
+                             'title': (self._local(('查看全部（%d）', 'View all (%d)')) % len(sessions)) if limited
+                             else self._local(('收起', 'Show less'))})
         recent.sort(key=lambda row: not row.get('pinned', False))
+        recent.extend(recent_drafts)
         rows_changed, recent_changed = rows != self._rows, recent != self._recent
         if rows_changed:
             self._rows = rows
@@ -599,14 +624,37 @@ class Cowork(QObject):
         if rows_changed or recent_changed:
             self.rowsChanged.emit()
 
+    @staticmethod
+    def _group_row(row, labels):
+        """Return the feature-view form of a conversation row.
+
+        The feature title already names the feature, so the row drops the
+        Study Buddy label and icon and only names the instance when the
+        feature has several.
+        """
+        grouped = {key: value for key, value in row.items() if key not in ('studyLabel', 'glyph')}
+        label = labels.get(row['instanceId'], '')
+        if label:
+            grouped['instanceLabel'] = label
+        return grouped
+
+    @staticmethod
+    def _group_summary(sessions):
+        if any(row.get('running') for row in sessions):
+            return 'running'
+        if any(row.get('outcome') in ('failed', 'stop_failed', 'stop_timed_out') for row in sessions):
+            return 'failed'
+        if any(row.get('unread') for row in sessions):
+            return 'unread'
+        return ''
+
     def _conversation_row(self, role, path, title):
-        folder = (Path(path).name or path) if path else ''
-        if not role['workspace'] and path == str(self.default_workspace(role['id'])):
-            folder = self._local(('默认目录', 'Default folder'))
+        category = self.categories.get(role['typeId'], {})
         instance_name = self._local(role['name'])
         row = {'cowork': True, 'typeId': role['typeId'], 'instanceId': role['id'],
                'instanceName': instance_name, 'title': title, 'path': path,
-               'displayTitle': f'{folder} @ {title}' if folder else title}
+               'glyph': category.get('icon', 'spark'), 'tone': category.get('tone', 'blue'),
+               'featureName': self._local(category.get('name', ('', '')))}
         if role['typeId'] == 'study':
             study_name = self._local(('学习助手', 'Study Buddy'))
             row.update(glyph='bulb', studyLabel=study_name if instance_name == study_name else f'{study_name} · {instance_name}')
@@ -697,7 +745,7 @@ class Cowork(QObject):
     def openRole(self, identifier):
         if identifier not in self.profiles or not self.b.desktopSettings['coworkEnabled']:
             return
-        self._collapsed_types.discard(self.profiles[identifier]['typeId'])
+        self._set_collapsed(self.profiles[identifier]['typeId'], False)
         last = next((row for row in self.b._sessions if row.get('cowork') == identifier and
                      not self.b.store.data['sessionMeta'].get(row['id'], {}).get('archived')), None)
         if last:
@@ -862,11 +910,152 @@ class Cowork(QObject):
 
     @Slot(str)
     def toggleType(self, type_id):
-        if type_id in self._collapsed_types:
-            self._collapsed_types.remove(type_id)
-        else:
-            self._collapsed_types.add(type_id)
+        if type_id in self.categories:
+            self._set_collapsed(type_id, type_id not in self._collapsed_types)
+            self.refresh_rows()
+
+    @Slot(str)
+    def toggleGroupExpanded(self, type_id):
+        """Show every conversation of a feature, or return to the recent ones.
+
+        The expanded state lives only in memory: after a restart each feature
+        shows its recent conversations again.
+        """
+        if type_id in self._expanded_types:
+            self._expanded_types.discard(type_id)
+        elif type_id in self.categories:
+            self._expanded_types.add(type_id)
         self.refresh_rows()
+
+    def _load_sidebar_state(self):
+        ui = self.b.store.data['ui']
+        saved = ui.get('coworkCollapsed', [])
+        saved = saved if isinstance(saved, list) else []
+        # Features that were removed since the last run are dropped on load.
+        kept = [value for value in saved if isinstance(value, str) and value in self.categories]
+        self._collapsed_types = set(kept)
+        if kept != saved:
+            ui['coworkCollapsed'] = kept
+            self._save_ui()
+
+    def _save_ui(self):
+        try:
+            self.b.store.save()
+        except (OSError, RuntimeError):
+            self.b.toast.emit(self._local(('侧栏设置保存失败，请检查本机设置存储',
+                                           'The sidebar setting could not be saved; check the local settings storage')))
+            return False
+        return True
+
+    def _set_collapsed(self, type_id, collapsed):
+        if (type_id in self._collapsed_types) == collapsed:
+            return
+        if collapsed:
+            self._collapsed_types.add(type_id)
+        else:
+            self._collapsed_types.discard(type_id)
+        self.b.store.data['ui']['coworkCollapsed'] = [key for key in self.categories if key in self._collapsed_types]
+        self._save_ui()
+
+    @Property(str, notify=sidebarViewChanged)
+    def sidebarView(self):
+        value = self.b.store.data['ui'].get('coworkSidebarView')
+        return value if value in ('feature', 'time') else 'feature'
+
+    @Slot(str)
+    def setSidebarView(self, value):
+        if value not in ('feature', 'time') or value == self.sidebarView:
+            return
+        self.b.store.data['ui']['coworkSidebarView'] = value
+        self._save_ui()
+        self.sidebarViewChanged.emit()
+
+    def _quick_instance(self, type_id, folder):
+        """Return the quick-start instance of a feature in a folder, creating it once.
+
+        The identifier only depends on the feature and the folder, so every
+        quick start of the same feature in the same folder uses one instance.
+        """
+        category = self.categories[type_id]
+        identifier = 'custom-' + uuid.uuid5(uuid.NAMESPACE_URL, 'umeko:cowork:quick:' + type_id + '\n' + folder).hex
+        if identifier not in self.profiles:
+            if len(self.profiles) >= MAX_INSTANCES:
+                raise ValueError(self._local(('已达到 Coworker 实例上限', 'Coworker instance limit reached')))
+            self.profiles[identifier] = self._instance(identifier, type_id, category['name'], folder)
+            try:
+                self._save()
+            except OSError:
+                del self.profiles[identifier]
+                raise
+        return identifier
+
+    def _default_folder_path(self):
+        try:
+            return str(self.b.store.default_workspace.resolve())
+        except OSError:
+            return str(self.b.store.default_workspace)
+
+    def _folder_label(self, role, path, default):
+        if not path:
+            return ''
+        if path == default or (not role.get('workspace') and path == str(self.default_workspace(role['id']))):
+            return self._local(('默认目录', 'Default folder'))
+        return Path(path).name or path
+
+    def _instance_label(self, role, default=None):
+        path = role.get('workspace') or str(self.default_workspace(role['id']))
+        folder = self._folder_label(role, path, self._default_folder_path() if default is None else default)
+        name = self._local(role['name'])
+        category = self.categories.get(role['typeId'])
+        if category and name != self._local(category['name']):
+            return f'{name} · {folder}' if folder else name
+        return folder or name
+
+    @Slot(str, result='QVariantList')
+    def featureInstances(self, type_id):
+        """Instances of one feature, most recently used first.
+
+        Activity follows the saved conversation order, which moves a
+        conversation to the front when it changes. Instances without any
+        conversation follow, sorted by name.
+        """
+        rank = {}
+        for position, session in enumerate(self.b._sessions):
+            rank.setdefault(session.get('cowork'), position)
+        rows = [(identifier, role) for identifier, role in self.profiles.items() if role['typeId'] == type_id]
+        rows.sort(key=lambda pair: (pair[0] not in rank, rank.get(pair[0], 0), self._local(pair[1]['name']).casefold()))
+        default = self._default_folder_path()
+        return [{'id': identifier, 'name': self._local(role['name']), 'label': self._instance_label(role, default),
+                 'workspace': role.get('workspace') or str(self.default_workspace(identifier))}
+                for identifier, role in rows]
+
+    @Slot(str, result=str)
+    def startFeatureSession(self, type_id):
+        """Start a conversation from a feature row's plus button.
+
+        Returns ``'started'`` after opening a conversation, ``'choose'`` when the
+        feature has several instances and the caller should offer them, and
+        ``'dialog'`` when the new-instance dialog was opened instead.
+        """
+        if type_id not in self.categories or not self.b.desktopSettings['coworkEnabled']:
+            return ''
+        instances = self.featureInstances(type_id)
+        if len(instances) > 1:
+            return 'choose'
+        if instances:
+            self.newTask(instances[0]['id'], '')
+            return 'started'
+        folder = self.default_folder()
+        if not folder or len(self.profiles) >= MAX_INSTANCES:
+            self.requestCreate(type_id, '')
+            return 'dialog'
+        try:
+            identifier = self._quick_instance(type_id, folder)
+        except (OSError, ValueError):
+            self.requestCreate(type_id, '')
+            return 'dialog'
+        self.newTask(identifier, '')
+        return 'started'
 
     def session_directory(self, identifier):
         return self.root / 'sessions' / identifier
@@ -925,7 +1114,7 @@ class Cowork(QObject):
         self._activate_task(identifier, workspace)
 
     def _activate_task(self, identifier, workspace, title=''):
-        self._collapsed_types.discard(self.profiles[identifier]['typeId'])
+        self._set_collapsed(self.profiles[identifier]['typeId'], False)
         cache_key = (identifier, workspace)
         record = self._drafts.get(cache_key)
         if title or not record or record.id or record.busy:
@@ -1042,7 +1231,7 @@ class Cowork(QObject):
             elif owner == 'native':
                 scope = 'Pi'
             elif owner.startswith('builtin:'):
-                scope = 'CoWork' if group == 'builtin' else 'Umeko'
+                scope = 'Cowork' if group == 'builtin' else 'Umeko'
             managed = row.get('managed', False)
             options.append({'id': name, 'label': self._local(TOOL_LABELS[name]) if name in TOOL_LABELS else row.get('label') or name,
                             'source': row.get('displaySource') or scope,

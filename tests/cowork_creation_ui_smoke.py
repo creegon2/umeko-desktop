@@ -84,6 +84,23 @@ def test():
             QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, point)
             click(action)
 
+        def settled_menu(name):
+            # Menus scale in while opening; click their items at final positions.
+            wait(lambda: (menu := window.findChild(QObject, name)) is not None and menu.property('opened')
+                 and not menu.property('animating'), name)
+            QTest.qWait(60)
+
+        def instance_action(type_id, instance, action):
+            # Instance actions live in the feature row menu since issue #432.
+            name = 'sidebarRow_cowork-type:' + type_id
+            wait(lambda: find(name) and find(name).isVisible(), name)
+            row = find(name)
+            QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, row.mapToScene(row.boundingRect().center()).toPoint())
+            settled_menu('coworkTypeContextMenu')
+            click('coworkInstanceItem_' + instance)
+            settled_menu('coworkInstanceMenu_' + instance)
+            click(f'coworkInstance{action}_' + instance)
+
         def choose_folder(folder):
             expression(f'chooseFolder({json.dumps(folder.as_uri())})', 'coworkSessionDialog')
 
@@ -113,7 +130,10 @@ def test():
                 for name in ('codemode', 'tool_search')
             ]
             click('openCoworkButton')
-            assert cowork.active and not cowork.activeRole and cowork.rows == []
+            # Every feature is listed before any instance exists, all empty.
+            assert cowork.active and not cowork.activeRole
+            assert [row['id'] for row in cowork.rows] == ['cowork-type:' + row['id'] for row in cowork.catalog]
+            assert all(row['empty'] and row['count'] == 0 for row in cowork.rows)
             assert find('coworkHome').isVisible() and not find('promptInput').isVisible()
             assert find('coworkHomeNewType').isEnabled()
             assert find('coworkCard_study').isVisible() and find('coworkCard_office').isVisible()
@@ -135,16 +155,17 @@ def test():
                 assert not cowork.study.generate('video', {'topic': 'First-time video setup'})
                 send.assert_not_called()
                 assert 'Windows x64' in notify.call_args.args[0]
-            assert [row['id'] for row in cowork.rows] == ['cowork-type:study', identifier]
+            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', identifier, 'cowork-type:office']
             assert cowork.role['workspace'] == str(workspace)
-            assert cowork.rows[0]['title'] == cowork.rows[1]['title'] == '学习助手'
-            assert 'path' not in cowork.rows[0] and cowork.rows[1]['displayTitle'] == 'folder-a @ 学习助手'
-            assert cowork.rows[1]['kind'] == 'coworkDraft'
+            # The open unsent conversation is a draft row; one instance needs no instance label.
+            assert (cowork.rows[0]['title'], cowork.rows[1]['title']) == ('学习助手', '新会话')
+            assert 'path' not in cowork.rows[0] and cowork.rows[1]['path'] == str(workspace)
+            assert 'instanceLabel' not in cowork.rows[1] and 'displayTitle' not in cowork.rows[1]
+            assert cowork.rows[1]['kind'] == 'coworkDraft' and cowork.rows[1]['draft']
             assert not find('newProjectSession_' + identifier).isVisible()
             assert not find('openWorkspacePickerButton').isVisible() and not find('createCoworkerButton')
-            click('coworkGroupRolesButton')
-            assert find('editCoworkType_study').property('glyph') == 'settings'
-            click('editCoworkType_study')
+            assert cowork.sidebarView == 'feature' and not find('coworkGroupRolesButton')
+            context('cowork-type:study', 'coworkTypeConfigure')
             assert find('coworkNameField').property('text') == '学习助手'
             assert not find('coworkWebTab')
             click('coworkSkillsTab')
@@ -265,27 +286,30 @@ def test():
             assert child['skills'] == ['evidence-citations']
             assert child['model'] == 'child-model' and child['character'] == 'komari'
             assert cowork.role['toolOwners'][mcp_option] == child['toolOwners'][child_mcp_option] == 'cowork:mcp:notes'
-            click('newCoworkInstance_study')
+            context('cowork-type:study', 'coworkTypeNewInstance')
             assert not find('coworkTemplateChoice').isVisible()
             assert find('coworkInstanceTitle').property('text') == '学习助手'
             choose_folder(second)
             click('coworkInstanceConfirm')
             other = cowork.activeRole
             assert other != identifier and cowork.role['name'] == '学习助手'
-            assert [row['id'] for row in cowork.rows] == ['cowork-type:study', identifier, other]
+            # No placeholder row for the first instance; the new one shows its draft
+            # with the folder as instance label, since both use the feature name.
+            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', other, 'cowork-type:office']
+            assert cowork.rows[1]['instanceLabel'] == 'folder-b'
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
             click('toggleCoworkType_study')
-            assert [row['id'] for row in cowork.rows] == ['cowork-type:study']
+            assert [row['id'] for row in cowork.rows][:2] == ['cowork-type:study', 'cowork-type:office']
             click('toggleCoworkType_study')
             current = backend._view
             backend.setDraft('Keep this draft')
-            context(identifier, 'coworkContextNewSession')
+            instance_action('study', identifier, 'New')
             assert backend._view is current
             assert find('coworkSessionTitle').property('text') == '新会话'
             assert find('coworkSessionWorkspace').property('text') == str(workspace)
             click('coworkSessionCancel')
             assert backend._view is current and current.draft == 'Keep this draft'
-            context(identifier, 'coworkContextNewSession')
+            instance_action('study', identifier, 'New')
             choose_folder(second)
             find('coworkSessionTitle').setProperty('text', '资料复核')
             click('coworkSessionConfirm')
@@ -295,9 +319,10 @@ def test():
             backend._view.id = 'preview-task'
             backend._index_record(backend._view)
             cowork.refresh_rows()
-            assert [row['displayTitle'] for row in cowork.rows if row['kind'] == 'session'] == ['folder-b @ 资料复核']
+            # The folder prefix is gone; the instance label names the instance's folder.
+            assert [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session'] == [('资料复核', 'folder-a')]
             assert not any(row['id'] == identifier for row in cowork.rows)
-            context('preview-task', 'coworkContextClone')
+            instance_action('study', identifier, 'Clone')
             assert find('coworkInstanceTitle').property('text') == '学习助手 副本'
             assert find('coworkInstanceWorkspace').property('text') == str(workspace)
             click('coworkInstanceConfirm')
@@ -305,17 +330,17 @@ def test():
             assert clone not in (identifier, other)
             assert [row['kind'] for row in cowork.rows if row.get('instanceId') == clone] == ['coworkDraft']
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
-            context(clone, 'coworkContextRename')
+            instance_action('study', clone, 'Rename')
             find('renameInput').setProperty('text', '读书笔记')
             click('confirmRenameButton')
             assert cowork.roleName == '读书笔记'
-            context(clone, 'coworkContextFolder')
+            instance_action('study', clone, 'Folder')
             choose_folder(third)
             click('coworkInstanceConfirm')
             assert backend._view.workspace == str(third)
             assert cowork.profiles[clone]['workspace'] == str(third)
             assert cowork.profiles[identifier]['workspace'] == str(workspace)
-            assert [row['displayTitle'] for row in cowork.rows if row['kind'] == 'session'] == ['folder-b @ 资料复核']
+            assert [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session'] == [('资料复核', 'folder-a')]
 
             source = third / 'source.txt'
             source.write_text('keep')
@@ -326,7 +351,7 @@ def test():
             backend._sessions.insert(0, {'id': chat_id, 'cowork': clone, 'workspace': str(third),
                                          'title': 'Archived test fixture', 'file': str(history)})
             backend.store.data['sessionMeta'][chat_id] = {'archived': True}
-            context(clone, 'coworkContextDelete')
+            instance_action('study', clone, 'Delete')
             click('confirmDeleteProjectButton')
             wait(lambda: clone not in cowork.profiles and not backend.sessionFiles.busy, 'delete instance')
             assert not history.exists() and source.read_text() == 'keep'
@@ -338,8 +363,10 @@ def test():
             click('coworkSaveRole')
             assert not cowork.activeRole
             assert not find('coworkInstanceTitle') or not find('coworkInstanceTitle').isVisible()
-            assert not any(row['title'] == '资料归纳' for row in cowork.rows)
             custom_type = next(row['id'] for row in cowork.templates if row['label'] == '资料归纳')
+            # A new custom feature is listed at once, empty and marked by its first character.
+            custom_row = next(row for row in cowork.rows if row['id'] == 'cowork-type:' + custom_type)
+            assert custom_row['empty'] and custom_row['letter'] == '资' and cowork.rows[-1] is custom_row
             wait(lambda: find('coworkHome') and find('coworkHome').isVisible(), 'return to cowork overview')
             assert find('coworkInstanceCard_' + identifier).isVisible()
             scroller = find('coworkHomeScroll').property('contentItem')

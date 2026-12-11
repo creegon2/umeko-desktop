@@ -109,7 +109,7 @@ def run(output):
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "narrow return")
             backend.setLanguage("en")
-            incoming("CoWork", "Experimental", wrapped=None)
+            incoming("Cowork", "Experimental", wrapped=None)
             assert label.property("lineCount") == 1
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "Back to Umeko", "English enter")

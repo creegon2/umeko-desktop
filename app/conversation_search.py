@@ -192,10 +192,18 @@ class ConversationSearch(QAbstractListModel):
         controller = self.controller
         workspace = str(Path(controller._view.workspace).resolve()) if controller._view.workspace else ''
         sources = []
+        # The Cowork home is an empty view without a Cowork instance, so the
+        # mode comes from the Cowork service. Cowork searches every
+        # conversation of an existing instance; coding mode keeps its project.
+        cowork = controller.cowork.active
+        instances = controller.cowork.profiles
         for saved in controller._sessions:
-            if bool(saved.get('cowork')) != bool(controller._view.cowork): continue
-            saved_workspace = saved.get('workspace', '')
-            if (str(Path(saved_workspace).resolve()) if saved_workspace else '') != workspace: continue
+            if cowork:
+                if saved.get('cowork') not in instances: continue
+            else:
+                if saved.get('cowork'): continue
+                saved_workspace = saved.get('workspace', '')
+                if (str(Path(saved_workspace).resolve()) if saved_workspace else '') != workspace: continue
             if options.get('scope') == 'session' and saved['id'] != controller._view.id: continue
             title = saved['title'].casefold()
             include = [term.strip().casefold() for term in options.get('include', '').split(',') if term.strip()]

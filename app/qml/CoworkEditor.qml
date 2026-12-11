@@ -306,7 +306,7 @@ Popup {
             Repeater {
                 model: [
                     {id:"public", label:root.tr("Umeko 公共能力", "Umeko shared")},
-                    {id:"builtin", label:root.tr("CoWork 内置能力", "CoWork built-in")},
+                    {id:"builtin", label:root.tr("Cowork 内置能力", "Cowork built-in")},
                     {id:"custom", label:root.tr("用户自定义上传", "User uploads")}
                 ]
                 delegate: Rectangle {

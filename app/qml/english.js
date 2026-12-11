@@ -518,7 +518,7 @@ var strings = {
     "启用的请求头名称不能重复（不区分大小写）": "Enabled header names must be unique (case-insensitive)",
 
     "实验版": "Experimental",
-    "协同办公": "CoWork",
+    "协同办公": "Cowork",
     "返回Umeko": "Back to Umeko",
     "默认模型": "Default model",
     "这段历史仅供查看。请新建会话继续聊天。": "This history is read-only. Start a new chat to continue.",
@@ -2416,5 +2416,19 @@ var strings = {
   "为图片、语音和视频分别配置专用多模态供应商，与聊天模型供应商相互独立，密钥使用系统凭据保护保存。": "Configure dedicated multimodal providers for image, voice and video generation, separate from chat LLM providers. Keys are stored in the system credential store.",
   "推荐后续提问": "Suggest follow-up questions",
   "显示语音输入按钮": "Show voice input button",
-  "输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。": "When the input is empty, use the current model and recent chat text to suggest a question. Press Tab to fill it in or Enter to send it."
+  "输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。": "When the input is empty, use the current model and recent chat text to suggest a question. Press Tab to fill it in or Enter to send it.",
+  "按功能": "By feature",
+  "按时间": "By time",
+  "侧栏排列方式": "Sidebar layout",
+  "查看全部（%1）": "View all (%1)",
+  "新建实例…": "New instance…",
+  "配置 Coworker": "Configure Coworker",
+  "实例": "Instances",
+  "在此实例新增会话": "New conversation here",
+  "在哪个实例新增会话": "Start in which instance",
+  "%1，%2 个会话": "%1, %2 conversations",
+  "草稿": "Draft",
+  "全部 Cowork 会话": "All Cowork conversations",
+  "在会话内容中搜索…": "Search conversation content…",
+  "在全部 Cowork 会话的正文中搜索": "Search the text of all Cowork conversations"
 }

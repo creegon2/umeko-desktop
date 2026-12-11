@@ -49,6 +49,7 @@ smokes=(
   tests/pi_capabilities_ui_smoke.py
   tests/cowork_widgets_ui_smoke.py
   tests/cowork_creation_ui_smoke.py
+  tests/cowork_sidebar_ui_smoke.py
   tests/session_workspace_ui_smoke.py
   tests/local_project_creation_ui_smoke.py
   tests/sidebar_project_workspace_ui_smoke.py
