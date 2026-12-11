@@ -1039,7 +1039,7 @@ ApplicationWindow {
                                   : modelData.displayTitle || modelData.title
                             elide: Text.ElideRight
                             font.pixelSize: Theme.font(modelData.kind === "label" ? 10 : 11, visible)
-                            font.weight: sidebarItem.coworkType && !modelData.empty ? Font.DemiBold : Font.Normal
+                            font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
                             color: modelData.kind === "label" || sidebarItem.coworkType && modelData.empty ? Theme.muted
                                  : sidebarItem.coworkMore ? Theme.accent : Theme.ink
                         }
