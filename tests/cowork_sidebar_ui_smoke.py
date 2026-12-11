@@ -363,16 +363,28 @@ def run(output=None):
             assert not [notice for notice in notices[warnings_before:] if 'Main.qml' in notice], notices[warnings_before:]
             QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
             QTest.qWait(150)
-            # The pointer on a collapsed summary makes the row active; the row tip
-            # names the running or failed state the summary showed.
-            for type_id, state in (('ocr', '运行中'), ('media', '失败')):
-                QTest.mouseMove(window, center(find('coworkFeatureTrail_' + type_id)))
-                wait(lambda: find('coworkFeatureNew_' + type_id).property('opacity') == 1, 'active over summary ' + type_id)
-                assert not visible('coworkFeatureTrail_' + type_id)
-                # The plus button now under the still pointer is hovered, so its
-                # own tip applies and the row tip stays off.
-                wait(lambda: find('coworkFeatureNew_' + type_id).property('hovered'), 'plus hovered over summary ' + type_id)
-                assert not find('sidebarRowTip_cowork-type:' + type_id).property('active'), 'row tip over the plus ' + type_id
+            # Entering a folded feature directly over its summary keeps that
+            # summary. A press there unfolds the row without opening a session.
+            cowork.toggleType('knowledge')
+            find('projectList').forceActiveFocus()
+            for type_id, state in (('ocr', '运行中'), ('media', '失败'), ('knowledge', '')):
+                feature_id = 'cowork-type:' + type_id
+                trail = 'coworkFeatureTrail_' + type_id
+                scroll_into_view(feature_id)
+                point = center(wait(lambda: find(trail) if visible(trail) else None, trail))
+                QTest.mouseMove(window, point)
+                QTest.qWait(250)
+                plus = find('coworkFeatureNew_' + type_id)
+                assert visible(trail) and plus.property('opacity') == 0 and not plus.property('hint'), ('direct summary hover', type_id)
+                previous = backend._view
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+                wait(lambda: not row(feature_id).property('row')['collapsed'], 'click folded summary ' + type_id)
+                assert backend._view is previous and not popup('coworkInstanceChooser'), ('summary started a new session', type_id)
+                QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
+                cowork.toggleType(type_id)
+                scroll_into_view(feature_id)
+                QTest.mouseMove(window, center(find('sidebarTitle_' + feature_id)))
+                wait(lambda: find('coworkFeatureNew_' + type_id).property('opacity') == 1, 'buttons after entering the row name')
                 # The row keeps its hover background over its own buttons.
                 for name in ('coworkFeatureNew_', 'coworkFeatureMore_', 'toggleCoworkType_'):
                     QTest.mouseMove(window, center(find(name + type_id)))
@@ -380,8 +392,11 @@ def run(output=None):
                     background = find('sidebarRowVisual_cowork-type:' + type_id).childItems()[0]
                     assert background.property('color').alpha() > 0, ('row background lost over', name + type_id)
                 QTest.mouseMove(window, center(find('sidebarTitle_cowork-type:' + type_id)))
-                tip = wait(lambda: find('sidebarRowTip_cowork-type:' + type_id).property('item'), 'feature tip ' + type_id)
-                assert tip.property('text') == find('sidebarTitle_cowork-type:' + type_id).property('text') + chr(10) + state, tip.property('text')
+                if state:
+                    tip = wait(lambda: find('sidebarRowTip_' + feature_id).property('item'), 'feature tip ' + type_id)
+                    assert tip.property('text') == find('sidebarTitle_' + feature_id).property('text') + chr(10) + state, tip.property('text')
+                QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
+            cowork.toggleType('knowledge')
             # Two-line rows centre title and instance label inside the row,
             # also with larger text.
             for scale in (1.0, 1.3, 1.5):
@@ -583,6 +598,17 @@ def run(output=None):
                 click('sidebarRow_cowork-more:office')
                 QTest.qWait(150)
                 assert abs(view.property('contentY') - before) < 1, (before, view.property('contentY'))
+            offset = view.property('contentY') - view.property('originY')
+            assert offset > 1
+            collapsed = [item['id'] for item in cowork.rows if item.get('collapsed')]
+            click('openCoworkButton')
+            wait(lambda: not cowork.active, 'switch to coding mode')
+            click('openCoworkButton')
+            wait(lambda: cowork.active, 'return to Cowork')
+            QTest.qWait(250)
+            restored = view.property('contentY') - view.property('originY')
+            assert abs(restored - offset) < 1, ('Cowork scroll after a mode switch', offset, restored)
+            assert [item['id'] for item in cowork.rows if item.get('collapsed')] == collapsed
             resize(1320, 860)
 
             # An outside folder dropped on a feature row opens the new-instance dialog.
@@ -611,9 +637,15 @@ def run(output=None):
             QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, start_point + type(start_point)(0, 63))
             QTest.qWait(120)
 
-            # Archive view: grouped, feature menu without create and delete actions.
-            backend.toggleArchived()
+            # Opening the archive from Cowork home still uses the Cowork rows.
+            previous_session = backend._view.id
+            cowork.showOverview()
+            wait(lambda: cowork.active and not cowork.activeRole, 'Cowork home')
+            click('archivedViewButton')
             wait(lambda: backend.showArchived and any(item['kind'] == 'coworkType' for item in cowork.rows), 'archive view')
+            archived = [item['id'] for item in cowork.rows if item['kind'] == 'session']
+            assert archived == [fixture.ids['已归档的旧报告']], ('archive from Cowork home', archived)
+            # Archive view: grouped, feature menu without create and delete actions.
             assert [item['typeId'] for item in cowork.rows if item['kind'] == 'coworkType'] == ['office']
             hover('sidebarRow_cowork-type:office')
             wait(lambda: find('coworkFeatureMore_office').property('opacity') == 1, 'more on hover in archive')
@@ -630,6 +662,8 @@ def run(output=None):
             close_menus()
             backend.toggleArchived()
             wait(lambda: not backend.showArchived, 'leave archive')
+            backend.openSession(previous_session)
+            wait(lambda: backend._view.id == previous_session and cowork.activeRole, 'return to the active Cowork session')
 
             # 200 px: titles elide inside the row.
             backend.saveSidebarLayout(200, False)
@@ -706,13 +740,16 @@ def run(output=None):
             # Hits come from conversations of several features, not one folder.
             assert backend.chatSearch.property('conversationCount') >= 10, backend.chatSearch.property('conversationCount')
             capture('6b-content-search.png')
-            # A narrower scope and an old query left in the panel do not carry
-            # over into the launcher entry, with or without typed text.
+            # A launcher query starts fresh even when the previous search left
+            # a narrower scope, matching options and an invalid date behind.
+            matching_options = ('searchMatchCase', 'searchWholeWord', 'searchRegex')
             for typed in ('', '预算'):
                 find('searchScope').setProperty('currentIndex', 1)
                 find('conversationSearchInput').setProperty('text', '旧查询')
                 find('searchInclude').setProperty('text', '旧标题')
                 find('searchSince').setProperty('text', '不是日期')
+                for name in matching_options:
+                    find(name).setProperty('checked', True)
                 QMetaObject.invokeMethod(find('conversationSearch'), 'execute')
                 wait(lambda: find('conversationSearch').property('validationError'), 'invalid date reported')
                 QTest.keyClick(window, Qt.Key_Escape)
@@ -731,6 +768,7 @@ def run(output=None):
                 assert find('conversationSearchInput').property('text') == typed, ('query', typed, find('conversationSearchInput').property('text'))
                 assert find('searchInclude').property('text') == '', ('filter kept', typed)
                 assert find('conversationSearch').property('validationError') == '', ('date error kept', typed)
+                assert not any(find(name).property('checked') for name in matching_options), ('matching options kept', typed)
                 if typed:
                     wait(lambda: not backend.chatSearch.busy and backend.chatSearch.property('conversationCount') >= 10,
                          ('launcher search results', backend.chatSearch.property('conversationCount')), timeout=30)

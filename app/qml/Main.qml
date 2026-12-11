@@ -336,6 +336,7 @@ ApplicationWindow {
         if (focusChat) composer.focusInput()
     }
     function openCowork() {
+        sessionList.prepareModeSwitch()
         closeConversationSearch(false)
         cancelSidebarSelection()
         modelPopup.close()
@@ -907,6 +908,16 @@ ApplicationWindow {
                 cacheBuffer: window.draggingProjectId ? Math.min(4000, 320 + Math.abs(window.projectDragStartScroll - contentY)) : 320
                 readonly property int selectedRow: sidebarRows.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
                 readonly property string selectedRowId: sidebarRows[selectedRow]?.id || ""
+                property real coworkScrollOffset: -1
+                property bool restoreCoworkScroll: false
+                function prepareModeSwitch() {
+                    if (backend.cowork.active) {
+                        coworkScrollOffset = Math.max(0, contentY - originY)
+                        restoreCoworkScroll = false
+                    } else {
+                        restoreCoworkScroll = coworkScrollOffset >= 0
+                    }
+                }
                 function rowHeight(row) {
                     if (row.kind === "project") return Math.max(38, sidebarContent.rowActionSize + 4)
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
@@ -915,6 +926,11 @@ ApplicationWindow {
                 }
                 function syncSelection() {
                     currentIndex = selectedRow
+                    if (restoreCoworkScroll && backend.cowork.active) {
+                        restoreCoworkScroll = false
+                        forceLayout()
+                        contentY = originY + Math.min(coworkScrollOffset, Math.max(0, contentHeight - height))
+                    }
                     sidebarHighlight.updateTarget()
                 }
                 onModelChanged: Qt.callLater(syncSelection)
@@ -974,15 +990,23 @@ ApplicationWindow {
                     // keyboard is on the feature row, replacing count and status.
                     // rowHover stays true over the row's own buttons, which take
                     // hover from rowMouse.
-                    readonly property bool featureActive: coworkType && (rowHover.hovered || featurePlus.activeFocus
+                    readonly property bool featureActive: coworkType && (hoverRevealed || featurePlus.activeFocus
                                                                          || featureMore.activeFocus || sidebarMenus.menuTypeId === modelData.typeId)
                     // A tap or a press without an earlier hover reports hover in the
                     // same event as the press, so hover counts only once that event
                     // has been handled. Keyboard focus and an open menu count at once.
                     property bool hoverRevealed: false
-                    function syncHoverRevealed() { hoverRevealed = coworkType && rowHover.hovered }
-                    readonly property bool actionsReady: hoverRevealed || featurePlus.activeFocus || featureMore.activeFocus
-                                                         || sidebarMenus.menuTypeId === modelData.typeId
+                    function syncHoverRevealed() {
+                        if (hoverRevealed || !coworkType || !rowHover.hovered) return
+                        // Let the visible summary keep its row action when the
+                        // pointer enters directly over it. Entering the rest of
+                        // the row reveals actions until the pointer leaves it.
+                        if (modelData.collapsed && featureTrail.visible) {
+                            const point = featureTrail.mapFromItem(sidebarItem, rowHover.point.position)
+                            if (point.x >= 0 && point.x < featureTrail.width) return
+                        }
+                        hoverRevealed = true
+                    }
                     // Custom features show their first letter instead of the shared default icon.
                     readonly property bool letterIcon: !!modelData.letter && !coworkGrouped && !coworkMore
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
@@ -1132,7 +1156,11 @@ ApplicationWindow {
                     HoverHandler {
                         id: rowHover; enabled: sidebarItem.coworkType
                         // A named method: Qt.callLater drops it if the delegate is gone.
-                        onHoveredChanged: if (hovered) Qt.callLater(sidebarItem.syncHoverRevealed); else sidebarItem.hoverRevealed = false
+                        onHoveredChanged: {
+                            if (hovered) Qt.callLater(sidebarItem.syncHoverRevealed)
+                            else sidebarItem.hoverRevealed = false
+                        }
+                        onPointChanged: if (hovered && !sidebarItem.hoverRevealed) Qt.callLater(sidebarItem.syncHoverRevealed)
                     }
                     Component.onDestruction: {
                         if (modelData?.kind === "session" && window.draggedSession?.id === modelData.id) window.draggedSession = null
@@ -1288,7 +1316,7 @@ ApplicationWindow {
                         // without a press (accessibility Invoke) decides at click time.
                         property bool pressSeen: false
                         property bool pressShown: false
-                        onPressed: { pressSeen = true; pressShown = sidebarItem.actionsReady }
+                        onPressed: { pressSeen = true; pressShown = sidebarItem.featureActive }
                         onCanceled: pressSeen = false
                         focusPolicy: Qt.TabFocus
                         anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
@@ -1297,7 +1325,7 @@ ApplicationWindow {
                         hint: sidebarItem.featureActive ? I18n.t("新增会话") : ""
                         Accessible.name: I18n.t("新增会话") + " · " + (modelData.title || "")
                         onClicked: {
-                            const act = pressSeen ? pressShown : sidebarItem.actionsReady
+                            const act = pressSeen ? pressShown : sidebarItem.featureActive
                             pressSeen = false
                             if (act) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
                             else window.selectSidebar(modelData)
@@ -1315,7 +1343,7 @@ ApplicationWindow {
                         // without a press (accessibility Invoke) decides at click time.
                         property bool pressSeen: false
                         property bool pressShown: false
-                        onPressed: { pressSeen = true; pressShown = sidebarItem.actionsReady }
+                        onPressed: { pressSeen = true; pressShown = sidebarItem.featureActive }
                         onCanceled: pressSeen = false
                         focusPolicy: Qt.TabFocus
                         anchors.right: parent.right
@@ -1326,7 +1354,7 @@ ApplicationWindow {
                         hint: sidebarItem.featureActive ? I18n.t("更多操作") : ""
                         Accessible.name: I18n.t("更多操作") + " · " + (modelData.title || "")
                         onClicked: {
-                            const act = pressSeen ? pressShown : sidebarItem.actionsReady
+                            const act = pressSeen ? pressShown : sidebarItem.featureActive
                             pressSeen = false
                             if (act) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
                             else window.selectSidebar(modelData)

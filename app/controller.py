@@ -728,7 +728,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._pi_warmup.start()
 
     def _refresh_sidebar(self):
-        if self._view.cowork:
+        if self._cowork.active:
             self._cowork.refresh_rows()
             return
         rows = self._project_rows()
