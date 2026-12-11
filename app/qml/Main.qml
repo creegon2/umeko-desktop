@@ -384,7 +384,7 @@ ApplicationWindow {
         dropFocusTimer.stop()
         if (coworkLauncher.visible) coworkLauncher.close()
         cancelSidebarSelection(); page = "chat"
-        searchPane.presetQuery(query || "")
+        searchPane.openFromLauncher(query || "")
         searchVisible = true; searchFocusPending = true
     }
     readonly property bool coworkEmpty: backend.cowork.active && !backend.cowork.activeRole
@@ -559,7 +559,11 @@ ApplicationWindow {
         onAbilityChosen: identifier => window.startFeatureSession(identifier, null)
         onContentSearchRequested: query => window.openCoworkContentSearch(query)
         onSessionChosen: row => window.selectSidebar(row)
-        onClosed: if (!window.sidebarSwitching) Qt.callLater(window.focusWorkArea)
+        // A chosen capability may open the instance chooser, and the content
+        // search entry opens search; either keeps the keyboard focus.
+        onClosed: if (!window.sidebarSwitching) Qt.callLater(() => {
+            if (!window.searchVisible && !sidebarMenus.menuOpen) window.focusWorkArea()
+        })
     }
     FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString()) }
     WorkspacePicker {
@@ -968,8 +972,12 @@ ApplicationWindow {
                     readonly property var tone: CoworkTone.palette(modelData.tone || "blue", Theme.dark)
                     // The plus and more buttons appear while the pointer or the
                     // keyboard is on the feature row, replacing count and status.
-                    readonly property bool featureActive: coworkType && (rowMouse.containsMouse || featurePlus.activeFocus
+                    // rowHover stays true over the row's own buttons, which take
+                    // hover from rowMouse.
+                    readonly property bool featureActive: coworkType && (rowHover.hovered || featurePlus.activeFocus
                                                                          || featureMore.activeFocus || sidebarMenus.menuTypeId === modelData.typeId)
+                    // Custom features show their first letter instead of the shared default icon.
+                    readonly property bool letterIcon: !!modelData.letter && !coworkGrouped && !coworkMore
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
                     readonly property int actionCount: project ? (backend.showArchived ? 1 : 2)
                         : coworkType ? (featureActive ? (backend.showArchived ? 2 : 3) : 1) : 0
@@ -978,6 +986,7 @@ ApplicationWindow {
                     readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 8 : 0
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
+                    HoverHandler { id: rowHover; enabled: sidebarItem.coworkType }
                     opacity: reordering ? 0.55 : 1
                     Item {
                         id: rowVisual
@@ -998,7 +1007,7 @@ ApplicationWindow {
                         }
                         Glyph {
                             id: sidebarRowGlyph; objectName: "sidebarGlyph_" + modelData.id
-                            visible: !sidebarItem.coworkGrouped && !sidebarItem.coworkMore && !(sidebarItem.coworkType && modelData.custom)
+                            visible: !sidebarItem.coworkGrouped && !sidebarItem.coworkMore && !sidebarItem.letterIcon
                                      && (sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork)
                             name: modelData.glyph || (modelData.cowork ? "chat" : "folder")
                             color: modelData.cowork ? sidebarItem.tone.fg : Theme.muted
@@ -1010,7 +1019,7 @@ ApplicationWindow {
                             // Custom features share one default icon, so their first
                             // character tells them apart, in the feature's colours.
                             id: featureLetter; objectName: "coworkFeatureLetter_" + (modelData.typeId || "")
-                            visible: sidebarItem.coworkType && !!modelData.custom
+                            visible: sidebarItem.letterIcon
                             x: sidebarRowGlyph.x; anchors.verticalCenter: parent.verticalCenter
                             width: sidebarRowGlyph.width; height: width; radius: 4
                             color: sidebarItem.tone.bg
@@ -1033,7 +1042,7 @@ ApplicationWindow {
                                     : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20
                                     : draftMark.visible ? draftMark.implicitWidth + 20 : 16))
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.verticalCenterOffset: modelData.studyLabel ? Theme.control(7) : 0
+                            anchors.verticalCenterOffset: modelData.studyLabel || modelData.instanceLabel ? Theme.control(7) : 0
                             text: modelData.kind === "label" ? I18n.t(modelData.title)
                                   : sidebarItem.coworkMore ? (modelData.expanded ? I18n.t("收起") : I18n.t("查看全部（%1）").replace("%1", modelData.count))
                                   : modelData.displayTitle || modelData.title
@@ -1090,8 +1099,6 @@ ApplicationWindow {
                                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
                                 font.weight: featureTrail.summary === "unread" ? Font.DemiBold : Font.Normal
                             }
-                            HoverHandler { id: featureTrailPointer; enabled: featureTrail.summary === "running" || featureTrail.summary === "failed" }
-                            HoverTip { active: featureTrailPointer.hovered; text: featureTrail.summary === "running" ? I18n.t("运行中") : I18n.t("失败") }
                         }
                         TaskStatus {
                             id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
@@ -1256,31 +1263,48 @@ ApplicationWindow {
                         objectName: "coworkFeatureNew_" + (modelData.typeId || "")
                         visible: sidebarItem.coworkType && !backend.showArchived
                         opacity: sidebarItem.featureActive ? 1 : 0
+                        hoverEnabled: sidebarItem.featureActive
+                        // A press must not focus a hidden button, which would show it;
+                        // Tab still reaches it.
+                        focusPolicy: Qt.TabFocus
                         anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width
                         quiet: true; glyph: "plus"
-                        hint: I18n.t("新增会话")
-                        Accessible.name: hint + " · " + (modelData.title || "")
-                        onClicked: window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
+                        hint: sidebarItem.featureActive ? I18n.t("新增会话") : ""
+                        Accessible.name: I18n.t("新增会话") + " · " + (modelData.title || "")
+                        onClicked: if (sidebarItem.featureActive) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
                     }
                     ActionButton {
                         id: featureMore
                         objectName: "coworkFeatureMore_" + (modelData.typeId || "")
                         visible: sidebarItem.coworkType
                         opacity: sidebarItem.featureActive ? 1 : 0
+                        hoverEnabled: sidebarItem.featureActive
+                        // A press must not focus a hidden button, which would show it;
+                        // Tab still reaches it.
+                        focusPolicy: Qt.TabFocus
                         anchors.right: parent.right
                         anchors.rightMargin: (backend.showArchived ? 1 : 2) * sidebarContent.rowActionSize
                         anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width
                         quiet: true; glyph: "more"
-                        hint: I18n.t("更多操作")
-                        Accessible.name: hint + " · " + (modelData.title || "")
-                        onClicked: sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
+                        hint: sidebarItem.featureActive ? I18n.t("更多操作") : ""
+                        Accessible.name: I18n.t("更多操作") + " · " + (modelData.title || "")
+                        onClicked: if (sidebarItem.featureActive) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
                     }
                     Loader {
-                        active: (modelData.cowork === true && !!modelData.path || sidebarItem.coworkType) && rowMouse.containsMouse
+                        objectName: "sidebarRowTip_" + modelData.id
+                        active: modelData.cowork === true && !sidebarItem.coworkMore && rowMouse.containsMouse
                         anchors.fill: parent
-                        sourceComponent: HoverTip { active: true; text: sidebarItem.coworkType ? modelData.title || "" : modelData.path || "" }
+                        // Feature rows name the feature and a collapsed running or failed
+                        // state; conversation rows show the full title, then the folder.
+                        sourceComponent: HoverTip {
+                            active: true
+                            text: sidebarItem.coworkType
+                                  ? (modelData.title || "") + (featureTrail.summary === "running" ? "\n" + I18n.t("运行中")
+                                                               : featureTrail.summary === "failed" ? "\n" + I18n.t("失败") : "")
+                                  : (modelData.displayTitle || modelData.title || "") + (modelData.path ? "\n" + modelData.path : "")
+                        }
                     }
                     ActionButton {
                         objectName: sidebarItem.coworkType ? "toggleCoworkType_" + modelData.typeId : "toggleProject_" + modelData.id

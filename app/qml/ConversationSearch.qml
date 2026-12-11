@@ -20,10 +20,15 @@ FocusScope {
     signal resultRequested(int row)
     signal newChatRequested()
     function contextKey() { return (coworkScope ? "cowork:" : backend.config.workspace || "") + (scope.currentIndex === 1 ? "/" + backend.activeSession : "") }
-    function presetQuery(text) {
-        if (!text) return
-        searchInput.text = text
+    // The Cowork launcher entry always searches every Cowork conversation with
+    // the launcher text, even when empty; an earlier scope or query is dropped.
+    function openFromLauncher(text) {
+        debounce.stop()
+        scope.currentIndex = 0
+        searchInput.text = text || ""
         searchedContext = ""
+        results.currentIndex = -1
+        if (!searchInput.text.trim()) service.clear()
     }
     function focusSearch() {
         if (searchInput.text.trim() && searchedContext !== contextKey()) execute()

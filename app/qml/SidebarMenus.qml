@@ -14,6 +14,7 @@ Item {
     signal featureConfigureRequested(string typeId)
     // The feature whose menu is open keeps its row actions visible.
     readonly property string menuTypeId: coworkTypeMenu.visible ? coworkTypeMenu.typeId : ""
+    readonly property bool menuOpen: coworkTypeMenu.visible || instanceChooser.visible || sessionMenu.visible || projectMenu.visible
     signal projectRebuilt(bool newSession)
     function tr(zh, en) { return backend.language === "en" ? en : zh }
     function openFor(item, point) {

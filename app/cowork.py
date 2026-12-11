@@ -611,7 +611,7 @@ class Cowork(QObject):
                 rows.append({'id': 'cowork-more:' + type_id, 'typeId': type_id, 'kind': 'coworkMore', 'cowork': True,
                              'count': len(sessions), 'expanded': not limited,
                              'title': (self._local(('查看全部（%d）', 'View all (%d)')) % len(sessions)) if limited
-                             else self._local(('收起', 'Show less'))})
+                             else self._local(('收起', 'Collapse'))})
         recent.sort(key=lambda row: not row.get('pinned', False))
         recent.extend(recent_drafts)
         rows_changed, recent_changed = rows != self._rows, recent != self._recent
@@ -655,6 +655,10 @@ class Cowork(QObject):
                'instanceName': instance_name, 'title': title, 'path': path,
                'glyph': category.get('icon', 'spark'), 'tone': category.get('tone', 'blue'),
                'featureName': self._local(category.get('name', ('', '')))}
+        if category.get('custom'):
+            # Custom features share one default icon; the time view shows the
+            # same first-letter square as their feature row.
+            row['letter'] = row['featureName'][:1]
         if role['typeId'] == 'study':
             study_name = self._local(('学习助手', 'Study Buddy'))
             row.update(glyph='bulb', studyLabel=study_name if instance_name == study_name else f'{study_name} · {instance_name}')

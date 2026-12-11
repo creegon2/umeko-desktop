@@ -19,7 +19,7 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 os.environ.setdefault('UMEKO_LANGUAGE', 'zh')
 os.environ['PI_OFFLINE'] = '1'
 
-from PySide6.QtCore import QMimeData, QObject, QPointF, Qt, QUrl
+from PySide6.QtCore import QMetaObject, QMimeData, QObject, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from app.storage import Store
@@ -79,6 +79,9 @@ class Fixture:
         cowork._save()
         # Activity order: newest first.
         self.session(self.study, '线性代数复习')
+        # A background turn that finished while the conversation was not open
+        # records both the finished turn and unread, as controller_runtime does.
+        self.session(self.study, '矩阵分解练习', unread=True, lastTurn={'state': 'finished'})
         self.session(self.office, '部门周报 Word', unread=True)
         for title in ('用户调研纪要整理', '项目进度报告', '客户提案 PPT', '招标文件摘要', '历史会议纪要'):
             self.session(self.office, title)
@@ -262,18 +265,62 @@ def run(output=None):
                 return (parts['taskStatusIcon'].isVisible(), parts['taskStatusText'].isVisible(),
                         parts['taskStatusText'].property('text'))
             assert unread_parts() == (False, True, '未读'), unread_parts()
+            # Finished and unread keeps main's blue dot; collapsed, the feature says 未读.
+            finished = find('sessionStatus_' + fixture.ids['矩阵分解练习'])
+            assert finished.findChild(QObject, 'taskStatusDot').isVisible() or finished.findChild(QObject, 'taskStatusDotSlot').isVisible()
+            assert not finished.findChild(QObject, 'taskStatusIcon').isVisible()
+            cowork.toggleType('study')
+            wait(lambda: visible('coworkFeatureCount_study') and find('coworkFeatureCount_study').property('text') == '未读', 'study summary unread')
+            cowork.toggleType('study')
+            wait(lambda: visible('sidebarRow_' + fixture.ids['矩阵分解练习']), 'study expanded again')
             labels = {item['title']: item.get('instanceLabel') for item in cowork.rows if item['kind'] == 'session'}
             assert labels['销售数据月度分析'] == '销售数据 · sales' and labels['预算表核对'] == '默认目录', labels
             assert find('sidebarLabel_' + fixture.ids['预算表核对']).property('text') == '默认目录'
             assert visible('coworkDraftMark_' + fixture.knowledge)
             assert visible('sidebarRow_cowork-more:office')
             assert find('coworkFeatureNew_office').property('opacity') == 0
+            scroll_into_view('cowork-type:data')
             hover('sidebarRow_cowork-type:data')
             wait(lambda: find('coworkFeatureNew_data').property('opacity') == 1, 'plus on hover')
             assert find('coworkFeatureMore_data').property('opacity') == 1
             assert not visible('coworkFeatureCount_data')
+            # The pointer moving from the row onto its own buttons keeps them shown.
+            for name in ('coworkFeatureMore_data', 'coworkFeatureNew_data', 'toggleCoworkType_data'):
+                QTest.mouseMove(window, center(find(name)))
+                QTest.qWait(200)
+                assert find('coworkFeatureNew_data').property('opacity') == 1, ('plus hidden over', name)
+                assert find('coworkFeatureMore_data').property('opacity') == 1, ('more hidden over', name)
             QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
             wait(lambda: find('coworkFeatureNew_data').property('opacity') == 0, 'plus hidden after hover')
+            # Hidden row buttons take no hover, tip or click.
+            hidden_plus = find('coworkFeatureNew_papers')
+            assert hidden_plus.property('hoverEnabled') is False and hidden_plus.property('hint') == ''
+            before = backend._view.id
+            QMetaObject.invokeMethod(hidden_plus, 'click')
+            QTest.qWait(300)
+            assert backend._view.id == before and cowork.activeRole != fixture.papers, 'hidden plus started a session'
+            # The pointer on a collapsed summary makes the row active; the row tip
+            # names the running or failed state the summary showed.
+            for type_id, state in (('ocr', '运行中'), ('media', '失败')):
+                QTest.mouseMove(window, center(find('coworkFeatureTrail_' + type_id)))
+                wait(lambda: find('coworkFeatureNew_' + type_id).property('opacity') == 1, 'active over summary ' + type_id)
+                assert not visible('coworkFeatureTrail_' + type_id)
+                QTest.mouseMove(window, center(find('sidebarTitle_cowork-type:' + type_id)))
+                tip = wait(lambda: find('sidebarRowTip_cowork-type:' + type_id).property('item'), 'feature tip ' + type_id)
+                assert tip.property('text') == find('sidebarTitle_cowork-type:' + type_id).property('text') + chr(10) + state, tip.property('text')
+            # Two-line rows centre title and instance label inside the row,
+            # also with larger text.
+            for scale in (1.0, 1.3, 1.5):
+                backend.setFontScale(scale)
+                QTest.qWait(300)
+                identifier = fixture.ids['预算表核对']
+                item, title, label = row(identifier), find('sidebarTitle_' + identifier), find('sidebarLabel_' + identifier)
+                top = label.mapToItem(item, label.boundingRect().topLeft()).y()
+                bottom = title.mapToItem(item, title.boundingRect().bottomLeft()).y()
+                assert top >= 0 and bottom <= item.height(), (scale, top, bottom, item.height())
+                assert abs(top - (item.height() - bottom)) <= 4, ('not centred', scale, top, item.height() - bottom)
+            backend.setFontScale(1.0)
+            QTest.qWait(300)
             # Keyboard focus on the row's button shows the row actions as well.
             find('coworkFeatureNew_data').forceActiveFocus()
             wait(lambda: find('coworkFeatureMore_data').property('opacity') == 1, 'row actions on keyboard focus')
@@ -468,6 +515,13 @@ def run(output=None):
                 title = find('sidebarTitle_' + item['id'])
                 if title and title.isVisible():
                     assert title.mapToItem(view, title.boundingRect().topRight()).x() <= view.width() + 0.5, item['id']
+            # At 200 px the hover tip shows the full title, then the folder; drafts too.
+            for identifier, title in ((fixture.ids['用户调研纪要整理'], '用户调研纪要整理'), (fixture.knowledge, '整理访谈要点')):
+                scroll_into_view(identifier)
+                QTest.mouseMove(window, center(find('sidebarTitle_' + identifier)))
+                tip = wait(lambda: find('sidebarRowTip_' + identifier).property('item'), 'session tip ' + title)
+                lines = tip.property('text').split(chr(10))
+                assert lines[0] == title and len(lines) == 2 and lines[1], lines
             find('projectList').setProperty('contentY', find('projectList').property('originY'))
             resize(1320, 1240)
             capture('3-200px.png')
@@ -482,6 +536,12 @@ def run(output=None):
             wait(lambda: cowork.sidebarView == 'time' and not view.property('groupedCowork'), 'time view')
             assert json.loads((base / 'profile/settings.json').read_text(encoding='utf-8'))['ui']['coworkSidebarView'] == 'time'
             assert find('coworkSidebarViewLabel').property('text') == '按时间'
+            # Custom-feature conversations keep the first-letter square here too.
+            weekly_row = fixture.ids['第 49 周周报']
+            scroll_into_view(weekly_row)
+            assert visible('coworkFeatureLetter_' + fixture.weekly)
+            assert not visible('sidebarGlyph_' + weekly_row)
+            find('projectList').setProperty('contentY', find('projectList').property('originY'))
             glyph = find('sidebarGlyph_' + fixture.ids['预算表核对'])
             assert glyph.isVisible() and glyph.property('name') == 'grid'
             if output:
@@ -521,6 +581,25 @@ def run(output=None):
             # Hits come from conversations of several features, not one folder.
             assert backend.chatSearch.property('conversationCount') >= 10, backend.chatSearch.property('conversationCount')
             capture('6b-content-search.png')
+            # A narrower scope and an old query left in the panel do not carry
+            # over into the launcher entry, with or without typed text.
+            for typed in ('', '预算'):
+                find('searchScope').setProperty('currentIndex', 1)
+                find('conversationSearchInput').setProperty('text', '旧查询')
+                QTest.keyClick(window, Qt.Key_Escape)
+                wait(lambda: not visible('conversationSearchInput'), 'close search')
+                QTest.keyClick(window, Qt.Key_K, Qt.ControlModifier)
+                wait(lambda: visible('coworkLauncherInput'), 'launcher for search ' + typed)
+                find('coworkLauncherInput').setProperty('text', typed)
+                # The entry is last; with no text it may sit below the visible list.
+                QTest.qWait(100)
+                for _ in range(20):
+                    QTest.keyClick(window, Qt.Key_Down)
+                QTest.keyClick(window, Qt.Key_Return)
+                wait(lambda: visible('conversationSearchInput'), 'content search ' + typed)
+                QTest.qWait(150)
+                assert find('searchScope').property('currentIndex') == 0, ('scope', typed, find('searchScope').property('currentText'))
+                assert find('conversationSearchInput').property('text') == typed, ('query', typed, find('conversationSearchInput').property('text'))
             QTest.keyClick(window, Qt.Key_Escape)
             wait(lambda: not visible('conversationSearchInput'), 'close search')
             # From the Cowork home only one scope is offered.
@@ -543,6 +622,28 @@ def run(output=None):
             click('coworkLaunch_knowledge')
             wait(lambda: cowork.activeRole == fixture.knowledge, 'launcher capability starts a conversation')
             assert not visible('coworkInstanceTitle')
+
+            # A capability with several instances chosen from the launcher opens
+            # the instance chooser, which keeps keyboard focus.
+            QTest.keyClick(window, Qt.Key_K, Qt.ControlModifier)
+            wait(lambda: visible('coworkLauncherInput'), 'launcher for chooser')
+            find('coworkLauncherInput').setProperty('text', '数据分析')
+            click('coworkLaunch_data')
+            menu_open('coworkInstanceChooser')
+            QTest.qWait(300)
+            assert popup('coworkInstanceChooser'), 'chooser closed by focus change'
+            QTest.keyClick(window, Qt.Key_Escape)
+            wait(lambda: not popup('coworkInstanceChooser'), 'Esc closes the chooser')
+            QTest.keyClick(window, Qt.Key_K, Qt.ControlModifier)
+            wait(lambda: visible('coworkLauncherInput'), 'launcher for chooser again')
+            find('coworkLauncherInput').setProperty('text', '数据分析')
+            click('coworkLaunch_data')
+            menu_open('coworkInstanceChooser')
+            QTest.qWait(300)
+            QTest.keyClick(window, Qt.Key_Down)
+            QTest.qWait(80)
+            QTest.keyClick(window, Qt.Key_Return)
+            wait(lambda: cowork.activeRole in (fixture.sales, fixture.quick), 'arrow and Enter choose an instance')
 
             # Coding mode: unread rows keep their icon and the full session menu.
             click('openCoworkButton')
