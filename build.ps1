@@ -10,6 +10,8 @@ foreach ($buildProcess in @(Get-Process Umeko, Umeko-cli -ErrorAction SilentlyCo
 }
 & '.venv/Scripts/python.exe' -m pip install pyinstaller==6.19.0 cmake==3.31.6 Pillow==13.0.0
 if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed' }
+& '.venv/Scripts/python.exe' scripts/build-measurement-arenas.py
+if ($LASTEXITCODE -ne 0) { throw 'Arena measurement extension build failed' }
 & '.venv/Scripts/python.exe' scripts/build-notifications.py
 if ($LASTEXITCODE -ne 0) { throw 'Native notification adapter build failed' }
 & '.venv/Scripts/python.exe' scripts/bundle_node.py

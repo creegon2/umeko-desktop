@@ -173,6 +173,9 @@ def cache_sizes(controller):
 
 
 def start_measurements(app, engine, controller, directory, *, light=False):
+    if sys.platform == 'win32':
+        from . import _measurement_arenas
+
     previous = None
 
     def sample():
@@ -197,6 +200,7 @@ def start_measurements(app, engine, controller, directory, *, light=False):
         traced = tracemalloc.get_traced_memory()[0] if trace else None
         trace_overhead = tracemalloc.get_tracemalloc_memory() if trace else None
         qv4_log_end = stderr.stat().st_size if stderr.is_file() else None
+        pymalloc = _measurement_arenas.measure() if sys.platform == 'win32' else None
         if not light:
             with stderr.open('ab', buffering=0) as handle:
                 handle.write(f'\nMEASUREMENT {label}\n'.encode('ascii'))
@@ -218,6 +222,7 @@ def start_measurements(app, engine, controller, directory, *, light=False):
             'tracemalloc_overhead_bytes': trace_overhead,
             'measurement_state_graph_bytes': measurement_state_bytes,
             'traceback_depth': tracemalloc.get_traceback_limit() if trace else 0,
+            'pymalloc': pymalloc,
             'top_diffs': top_diffs,
             'top_growing_line_tracebacks': stacks,
             **python_types(),
