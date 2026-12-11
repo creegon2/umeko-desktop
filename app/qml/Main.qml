@@ -986,7 +986,6 @@ ApplicationWindow {
                     readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 8 : 0
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
-                    HoverHandler { id: rowHover; enabled: sidebarItem.coworkType }
                     opacity: reordering ? 0.55 : 1
                     Item {
                         id: rowVisual
@@ -1122,6 +1121,8 @@ ApplicationWindow {
                             visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
                         }
                     }
+                    // Feature rows stay active while the pointer is on their own buttons.
+                    HoverHandler { id: rowHover; enabled: sidebarItem.coworkType }
                     Component.onDestruction: {
                         if (modelData?.kind === "session" && window.draggedSession?.id === modelData.id) window.draggedSession = null
                     }
