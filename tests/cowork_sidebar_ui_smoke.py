@@ -321,6 +321,7 @@ def run(output=None):
                 assert abs(top - (item.height() - bottom)) <= 4, ('not centred', scale, top, item.height() - bottom)
             backend.setFontScale(1.0)
             QTest.qWait(300)
+            QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
             # Keyboard focus on the row's button shows the row actions as well.
             find('coworkFeatureNew_data').forceActiveFocus()
             wait(lambda: find('coworkFeatureMore_data').property('opacity') == 1, 'row actions on keyboard focus')
