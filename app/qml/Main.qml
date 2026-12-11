@@ -977,13 +977,12 @@ ApplicationWindow {
                     readonly property bool featureActive: coworkType && (rowHover.hovered || featurePlus.activeFocus
                                                                          || featureMore.activeFocus || sidebarMenus.menuTypeId === modelData.typeId)
                     // A tap or a press without an earlier hover reports hover in the
-                    // same event as the press, so the buttons count as shown only
-                    // once that event has been handled.
-                    property bool actionsRevealed: false
-                    onFeatureActiveChanged: {
-                        if (!featureActive) actionsRevealed = false
-                        else Qt.callLater(() => { actionsRevealed = sidebarItem.featureActive })
-                    }
+                    // same event as the press, so hover counts only once that event
+                    // has been handled. Keyboard focus and an open menu count at once.
+                    property bool hoverRevealed: false
+                    function syncHoverRevealed() { hoverRevealed = coworkType && rowHover.hovered }
+                    readonly property bool actionsReady: hoverRevealed || featurePlus.activeFocus || featureMore.activeFocus
+                                                         || sidebarMenus.menuTypeId === modelData.typeId
                     // Custom features show their first letter instead of the shared default icon.
                     readonly property bool letterIcon: !!modelData.letter && !coworkGrouped && !coworkMore
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
@@ -1130,7 +1129,11 @@ ApplicationWindow {
                         }
                     }
                     // Feature rows stay active while the pointer is on their own buttons.
-                    HoverHandler { id: rowHover; enabled: sidebarItem.coworkType }
+                    HoverHandler {
+                        id: rowHover; enabled: sidebarItem.coworkType
+                        // A named method: Qt.callLater drops it if the delegate is gone.
+                        onHoveredChanged: if (hovered) Qt.callLater(sidebarItem.syncHoverRevealed); else sidebarItem.hoverRevealed = false
+                    }
                     Component.onDestruction: {
                         if (modelData?.kind === "session" && window.draggedSession?.id === modelData.id) window.draggedSession = null
                     }
@@ -1277,12 +1280,16 @@ ApplicationWindow {
                         id: featurePlus
                         objectName: "coworkFeatureNew_" + (modelData.typeId || "")
                         visible: sidebarItem.coworkType && !backend.showArchived
-                        opacity: sidebarItem.featureActive ? 1 : 0
+                        // A blind press (on a button that was not shown yet) keeps it hidden.
+                        opacity: sidebarItem.featureActive && !(pressed && pressSeen && !pressShown) ? 1 : 0
                         // A press must not focus a hidden button, which would show it;
                         // Tab still reaches it. A press on the hidden button, for
-                        // example a touch tap, acts like a press on the row.
-                        property bool shownAtPress: false
-                        onPressed: shownAtPress = sidebarItem.actionsRevealed
+                        // example a touch tap, acts like a press on the row. A click
+                        // without a press (accessibility Invoke) decides at click time.
+                        property bool pressSeen: false
+                        property bool pressShown: false
+                        onPressed: { pressSeen = true; pressShown = sidebarItem.actionsReady }
+                        onCanceled: pressSeen = false
                         focusPolicy: Qt.TabFocus
                         anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width
@@ -1290,7 +1297,9 @@ ApplicationWindow {
                         hint: sidebarItem.featureActive ? I18n.t("新增会话") : ""
                         Accessible.name: I18n.t("新增会话") + " · " + (modelData.title || "")
                         onClicked: {
-                            if (shownAtPress) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
+                            const act = pressSeen ? pressShown : sidebarItem.actionsReady
+                            pressSeen = false
+                            if (act) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
                             else window.selectSidebar(modelData)
                         }
                     }
@@ -1298,12 +1307,16 @@ ApplicationWindow {
                         id: featureMore
                         objectName: "coworkFeatureMore_" + (modelData.typeId || "")
                         visible: sidebarItem.coworkType
-                        opacity: sidebarItem.featureActive ? 1 : 0
+                        // A blind press (on a button that was not shown yet) keeps it hidden.
+                        opacity: sidebarItem.featureActive && !(pressed && pressSeen && !pressShown) ? 1 : 0
                         // A press must not focus a hidden button, which would show it;
                         // Tab still reaches it. A press on the hidden button, for
-                        // example a touch tap, acts like a press on the row.
-                        property bool shownAtPress: false
-                        onPressed: shownAtPress = sidebarItem.actionsRevealed
+                        // example a touch tap, acts like a press on the row. A click
+                        // without a press (accessibility Invoke) decides at click time.
+                        property bool pressSeen: false
+                        property bool pressShown: false
+                        onPressed: { pressSeen = true; pressShown = sidebarItem.actionsReady }
+                        onCanceled: pressSeen = false
                         focusPolicy: Qt.TabFocus
                         anchors.right: parent.right
                         anchors.rightMargin: (backend.showArchived ? 1 : 2) * sidebarContent.rowActionSize
@@ -1313,7 +1326,9 @@ ApplicationWindow {
                         hint: sidebarItem.featureActive ? I18n.t("更多操作") : ""
                         Accessible.name: I18n.t("更多操作") + " · " + (modelData.title || "")
                         onClicked: {
-                            if (shownAtPress) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
+                            const act = pressSeen ? pressShown : sidebarItem.actionsReady
+                            pressSeen = false
+                            if (act) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
                             else window.selectSidebar(modelData)
                         }
                     }

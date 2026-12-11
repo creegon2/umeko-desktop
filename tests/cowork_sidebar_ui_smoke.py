@@ -19,8 +19,8 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 os.environ.setdefault('UMEKO_LANGUAGE', 'zh')
 os.environ['PI_OFFLINE'] = '1'
 
-from PySide6.QtCore import QMetaObject, QMimeData, QObject, QPointF, Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QMimeData, QObject, QPointF, Qt, QUrl
+from PySide6.QtGui import QAccessible, QAccessibleActionInterface, QKeyEvent, QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -195,6 +195,13 @@ def run(output=None):
             wait(lambda: not popup('coworkTypeContextMenu') and not popup('coworkInstanceChooser')
                  and not popup('sessionContextMenu'), 'menus closed')
 
+        def accessible_press(name):
+            # The press action a screen reader or UI Automation Invoke uses.
+            interface = QAccessible.queryAccessibleInterface(find(name))
+            assert interface and interface.actionInterface(), ('no accessible action', name)
+            assert QAccessibleActionInterface.pressAction() in interface.actionInterface().actionNames(), name
+            interface.actionInterface().doAction(QAccessibleActionInterface.pressAction())
+
         def scroll_into_view(identifier):
             view = find('projectList')
             rows = view.property('sidebarRows')
@@ -305,6 +312,8 @@ def run(output=None):
             touch = QTest.createTouchDevice()
             QTest.touchEvent(window, touch).press(0, center(hidden_plus)).commit()
             QTest.qWait(40)
+            # While the blind press is down the button stays invisible.
+            assert find('coworkFeatureNew_papers').property('opacity') == 0, 'hidden plus flashed during a blind press'
             QTest.touchEvent(window, touch).release(0, center(hidden_plus)).commit()
             QTest.qWait(300)
             assert not find('coworkFeatureNew_papers').property('activeFocus'), 'hidden plus took focus'
@@ -321,6 +330,37 @@ def run(output=None):
             wait(lambda: next(item for item in cowork.rows if item['id'] == 'cowork-type:papers')['collapsed'] != folded,
                  'mouse press on the hidden plus acts on the row')
             cowork.toggleType('papers')
+            QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
+            QTest.qWait(150)
+            # A real press on the shown plus leaves no state behind: a later
+            # accessibility press on the hidden plus acts on the row, not the plus.
+            scroll_into_view('cowork-type:data')
+            hover('sidebarRow_cowork-type:data')
+            wait(lambda: find('coworkFeatureNew_data').property('opacity') == 1, 'data plus shown')
+            QTest.qWait(100)
+            click('coworkFeatureNew_data')
+            menu_open('coworkInstanceChooser')
+            close_menus()
+            QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
+            wait(lambda: find('coworkFeatureNew_data').property('opacity') == 0, 'data plus hidden again')
+            folded = next(item for item in cowork.rows if item['id'] == 'cowork-type:data')['collapsed']
+            accessible_press('coworkFeatureNew_data')
+            QTest.qWait(300)
+            assert not popup('coworkInstanceChooser'), 'hidden plus acted after an earlier press'
+            assert next(item for item in cowork.rows if item['id'] == 'cowork-type:data')['collapsed'] != folded, 'hidden plus did not act on the row'
+            cowork.toggleType('data')
+            QTest.qWait(150)
+            # Hovering a feature row and switching the view in the same frame
+            # destroys the row before its deferred hover update runs.
+            scroll_into_view('cowork-type:data')
+            warnings_before = len(notices)
+            QTest.mouseMove(window, center(find('sidebarTitle_cowork-type:data')))
+            cowork.setSidebarView('time')
+            QTest.qWait(300)
+            cowork.setSidebarView('feature')
+            wait(lambda: view.property('groupedCowork'), 'feature view again')
+            QTest.qWait(200)
+            assert not [notice for notice in notices[warnings_before:] if 'Main.qml' in notice], notices[warnings_before:]
             QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
             QTest.qWait(150)
             # The pointer on a collapsed summary makes the row active; the row tip
@@ -370,14 +410,40 @@ def run(output=None):
             assert reached, 'Tab never reached the data row buttons'
             wait(lambda: find('coworkFeatureMore_data').property('opacity') == 1 and find('coworkFeatureNew_data').property('opacity') == 1,
                  'row actions on keyboard focus')
-            # Space on the focused button runs its action.
-            QTest.qWait(100)
-            QTest.keyClick(window, Qt.Key_Space)
-            menu_open('coworkTypeContextMenu' if reached == 'coworkFeatureMore_data' else 'coworkInstanceChooser')
+            reached_menu = 'coworkTypeContextMenu' if reached == 'coworkFeatureMore_data' else 'coworkInstanceChooser'
+            # Tab straight followed by Space, with no event processing in between,
+            # runs the button's action.
+            QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
+            QTest.qWait(300)
+            assert window.activeFocusItem().objectName() not in ('coworkFeatureMore_data', 'coworkFeatureNew_data')
+
+            def send_key(key):
+                # Sent directly, so no queued work runs between the keys, as when
+                # several key presses arrive in one batch.
+                for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+                    QCoreApplication.sendEvent(window, QKeyEvent(kind, key, Qt.NoModifier, ' ' if key == Qt.Key_Space else ''))
+            send_key(Qt.Key_Tab)
+            assert window.activeFocusItem().objectName() == reached, window.activeFocusItem().objectName()
+            send_key(Qt.Key_Space)
+            QTest.qWait(300)
+            assert popup(reached_menu), ('Tab then Space did not open', reached_menu,
+                                         next(item for item in cowork.rows if item['id'] == 'cowork-type:data')['collapsed'])
+            menu_open(reached_menu)
             close_menus()
-            # Closing the menu returns focus to the button, which keeps the actions shown.
-            if not window.activeFocusItem() or window.activeFocusItem().objectName() != reached:
-                find(reached).forceActiveFocus()
+            # A click with no press, as an accessibility Invoke gives, on the focused
+            # and shown button runs its action. The other button of the row has not
+            # been pressed in this run.
+            other = 'coworkFeatureMore_data' if reached == 'coworkFeatureNew_data' else 'coworkFeatureNew_data'
+            other_menu = 'coworkTypeContextMenu' if other == 'coworkFeatureMore_data' else 'coworkInstanceChooser'
+            find(other).forceActiveFocus()
+            wait(lambda: find(other).property('opacity') == 1, 'focused button shown')
+            accessible_press(other)
+            QTest.qWait(300)
+            assert popup(other_menu), ('accessibility click did not open', other_menu)
+            menu_open(other_menu)
+            close_menus()
+            # Put focus back on the button for the screenshot, which shows the actions.
+            find(reached).forceActiveFocus()
             resize(1320, 1240)
             capture('1-244px-light-feature.png', keep_pointer=True)
             find('projectList').forceActiveFocus()
@@ -646,6 +712,9 @@ def run(output=None):
                 find('searchScope').setProperty('currentIndex', 1)
                 find('conversationSearchInput').setProperty('text', '旧查询')
                 find('searchInclude').setProperty('text', '旧标题')
+                find('searchSince').setProperty('text', '不是日期')
+                QMetaObject.invokeMethod(find('conversationSearch'), 'execute')
+                wait(lambda: find('conversationSearch').property('validationError'), 'invalid date reported')
                 QTest.keyClick(window, Qt.Key_Escape)
                 wait(lambda: not visible('conversationSearchInput'), 'close search')
                 QTest.keyClick(window, Qt.Key_K, Qt.ControlModifier)
@@ -661,6 +730,7 @@ def run(output=None):
                 assert find('searchScope').property('currentIndex') == 0, ('scope', typed, find('searchScope').property('currentText'))
                 assert find('conversationSearchInput').property('text') == typed, ('query', typed, find('conversationSearchInput').property('text'))
                 assert find('searchInclude').property('text') == '', ('filter kept', typed)
+                assert find('conversationSearch').property('validationError') == '', ('date error kept', typed)
                 if typed:
                     wait(lambda: not backend.chatSearch.busy and backend.chatSearch.property('conversationCount') >= 10,
                          ('launcher search results', backend.chatSearch.property('conversationCount')), timeout=30)
