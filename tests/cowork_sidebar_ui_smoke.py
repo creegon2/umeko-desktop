@@ -20,7 +20,7 @@ os.environ.setdefault('UMEKO_LANGUAGE', 'zh')
 os.environ['PI_OFFLINE'] = '1'
 
 from PySide6.QtCore import QMetaObject, QMimeData, QObject, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtGui import QGuiApplication, QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -292,19 +292,53 @@ def run(output=None):
                 assert find('coworkFeatureMore_data').property('opacity') == 1, ('more hidden over', name)
             QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
             wait(lambda: find('coworkFeatureNew_data').property('opacity') == 0, 'plus hidden after hover')
-            # Hidden row buttons take no hover, tip or click.
+            # Hidden row buttons show no tip and take no click focus. A press
+            # without a prior pointer move, as a touch tap gives, acts on the row:
+            # no conversation starts and the feature folds or unfolds.
             hidden_plus = find('coworkFeatureNew_papers')
-            assert hidden_plus.property('hoverEnabled') is False and hidden_plus.property('hint') == ''
-            before = backend._view.id
-            QMetaObject.invokeMethod(hidden_plus, 'click')
+            assert hidden_plus.property('hint') == '' and hidden_plus.property('opacity') == 0
+            assert hidden_plus.property('focusPolicy') == Qt.TabFocus, hidden_plus.property('focusPolicy')
+            assert find('coworkFeatureMore_papers').property('focusPolicy') == Qt.TabFocus
+            before, folded = backend._view.id, row('cowork-type:papers').property('row')['collapsed']
+            # A mouse press always brings a hover first (the row then shows its
+            # buttons), so the press without hover is a touch tap.
+            touch = QTest.createTouchDevice()
+            QTest.touchEvent(window, touch).press(0, center(hidden_plus)).commit()
+            QTest.qWait(40)
+            QTest.touchEvent(window, touch).release(0, center(hidden_plus)).commit()
             QTest.qWait(300)
+            assert not find('coworkFeatureNew_papers').property('activeFocus'), 'hidden plus took focus'
             assert backend._view.id == before and cowork.activeRole != fixture.papers, 'hidden plus started a session'
+            wait(lambda: next(item for item in cowork.rows if item['id'] == 'cowork-type:papers')['collapsed'] != folded,
+                 'press on the hidden plus acts on the row')
+            cowork.toggleType('papers')
+            QTest.qWait(150)
+            # A mouse press with no move before it behaves the same way.
+            folded = next(item for item in cowork.rows if item['id'] == 'cowork-type:papers')['collapsed']
+            QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, center(find('coworkFeatureNew_papers')))
+            QTest.qWait(300)
+            assert backend._view.id == before and cowork.activeRole != fixture.papers, 'mouse press on hidden plus started a session'
+            wait(lambda: next(item for item in cowork.rows if item['id'] == 'cowork-type:papers')['collapsed'] != folded,
+                 'mouse press on the hidden plus acts on the row')
+            cowork.toggleType('papers')
+            QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
+            QTest.qWait(150)
             # The pointer on a collapsed summary makes the row active; the row tip
             # names the running or failed state the summary showed.
             for type_id, state in (('ocr', '运行中'), ('media', '失败')):
                 QTest.mouseMove(window, center(find('coworkFeatureTrail_' + type_id)))
                 wait(lambda: find('coworkFeatureNew_' + type_id).property('opacity') == 1, 'active over summary ' + type_id)
                 assert not visible('coworkFeatureTrail_' + type_id)
+                # The plus button now under the still pointer is hovered, so its
+                # own tip applies and the row tip stays off.
+                wait(lambda: find('coworkFeatureNew_' + type_id).property('hovered'), 'plus hovered over summary ' + type_id)
+                assert not find('sidebarRowTip_cowork-type:' + type_id).property('active'), 'row tip over the plus ' + type_id
+                # The row keeps its hover background over its own buttons.
+                for name in ('coworkFeatureNew_', 'coworkFeatureMore_', 'toggleCoworkType_'):
+                    QTest.mouseMove(window, center(find(name + type_id)))
+                    QTest.qWait(120)
+                    background = find('sidebarRowVisual_cowork-type:' + type_id).childItems()[0]
+                    assert background.property('color').alpha() > 0, ('row background lost over', name + type_id)
                 QTest.mouseMove(window, center(find('sidebarTitle_cowork-type:' + type_id)))
                 tip = wait(lambda: find('sidebarRowTip_cowork-type:' + type_id).property('item'), 'feature tip ' + type_id)
                 assert tip.property('text') == find('sidebarTitle_cowork-type:' + type_id).property('text') + chr(10) + state, tip.property('text')
@@ -322,9 +356,28 @@ def run(output=None):
             backend.setFontScale(1.0)
             QTest.qWait(300)
             QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
-            # Keyboard focus on the row's button shows the row actions as well.
-            find('coworkFeatureNew_data').forceActiveFocus()
-            wait(lambda: find('coworkFeatureMore_data').property('opacity') == 1, 'row actions on keyboard focus')
+            # The Tab key reaches the row buttons, and keyboard focus on one shows them.
+            find('projectList').forceActiveFocus()
+            reached = None
+            for _ in range(120):
+                QTest.keyClick(window, Qt.Key_Tab)
+                QTest.qWait(15)
+                focused = window.activeFocusItem()
+                name = focused.objectName() if focused else ''
+                if name in ('coworkFeatureMore_data', 'coworkFeatureNew_data'):
+                    reached = name
+                    break
+            assert reached, 'Tab never reached the data row buttons'
+            wait(lambda: find('coworkFeatureMore_data').property('opacity') == 1 and find('coworkFeatureNew_data').property('opacity') == 1,
+                 'row actions on keyboard focus')
+            # Space on the focused button runs its action.
+            QTest.qWait(100)
+            QTest.keyClick(window, Qt.Key_Space)
+            menu_open('coworkTypeContextMenu' if reached == 'coworkFeatureMore_data' else 'coworkInstanceChooser')
+            close_menus()
+            # Closing the menu returns focus to the button, which keeps the actions shown.
+            if not window.activeFocusItem() or window.activeFocusItem().objectName() != reached:
+                find(reached).forceActiveFocus()
             resize(1320, 1240)
             capture('1-244px-light-feature.png', keep_pointer=True)
             find('projectList').forceActiveFocus()
@@ -386,6 +439,11 @@ def run(output=None):
             choices.sort(key=lambda item: item.mapToScene(QPointF()).y())
             assert [item.objectName()[len('coworkChooseInstance_'):] for item in choices] == [fixture.sales, fixture.quick]
             assert visible('coworkChooseNewInstance')
+            # The row that opened the chooser keeps its actions shown under the
+            # menu, also once the pointer is on the menu instead of the row.
+            QTest.mouseMove(window, center(find('coworkChooseNewInstance')))
+            QTest.qWait(200)
+            assert find('coworkFeatureNew_data').property('opacity') == 1 and find('coworkFeatureMore_data').property('opacity') == 1, 'row actions hidden under the chooser'
             close_menus()
 
             # Feature menu and session menu for the screenshot of an expanded group.
@@ -540,7 +598,7 @@ def run(output=None):
             # Custom-feature conversations keep the first-letter square here too.
             weekly_row = fixture.ids['第 49 周周报']
             scroll_into_view(weekly_row)
-            assert visible('coworkFeatureLetter_' + fixture.weekly)
+            assert visible('coworkFeatureLetter_' + weekly_row)
             assert not visible('sidebarGlyph_' + weekly_row)
             find('projectList').setProperty('contentY', find('projectList').property('originY'))
             glyph = find('sidebarGlyph_' + fixture.ids['预算表核对'])
@@ -587,6 +645,7 @@ def run(output=None):
             for typed in ('', '预算'):
                 find('searchScope').setProperty('currentIndex', 1)
                 find('conversationSearchInput').setProperty('text', '旧查询')
+                find('searchInclude').setProperty('text', '旧标题')
                 QTest.keyClick(window, Qt.Key_Escape)
                 wait(lambda: not visible('conversationSearchInput'), 'close search')
                 QTest.keyClick(window, Qt.Key_K, Qt.ControlModifier)
@@ -601,6 +660,12 @@ def run(output=None):
                 QTest.qWait(150)
                 assert find('searchScope').property('currentIndex') == 0, ('scope', typed, find('searchScope').property('currentText'))
                 assert find('conversationSearchInput').property('text') == typed, ('query', typed, find('conversationSearchInput').property('text'))
+                assert find('searchInclude').property('text') == '', ('filter kept', typed)
+                if typed:
+                    wait(lambda: not backend.chatSearch.busy and backend.chatSearch.property('conversationCount') >= 10,
+                         ('launcher search results', backend.chatSearch.property('conversationCount')), timeout=30)
+                else:
+                    assert backend.chatSearch.property('count') == 0, ('old results kept', backend.chatSearch.property('count'))
             QTest.keyClick(window, Qt.Key_Escape)
             wait(lambda: not visible('conversationSearchInput'), 'close search')
             # From the Cowork home only one scope is offered.

@@ -12,8 +12,9 @@ Item {
     signal instanceSessionRequested(string id)
     signal featureInstanceRequested(string typeId)
     signal featureConfigureRequested(string typeId)
-    // The feature whose menu is open keeps its row actions visible.
-    readonly property string menuTypeId: coworkTypeMenu.visible ? coworkTypeMenu.typeId : ""
+    // The feature whose menu or instance chooser is open keeps its row actions visible.
+    readonly property string menuTypeId: coworkTypeMenu.visible ? coworkTypeMenu.typeId
+                                       : instanceChooser.visible ? instanceChooser.typeId : ""
     readonly property bool menuOpen: coworkTypeMenu.visible || instanceChooser.visible || sessionMenu.visible || projectMenu.visible
     signal projectRebuilt(bool newSession)
     function tr(zh, en) { return backend.language === "en" ? en : zh }

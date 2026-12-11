@@ -400,6 +400,9 @@ ApplicationWindow {
         if (instance && studySidebarExpanded && page === "chat") webPane.showStudyBuddy()
     }
     function focusWorkArea() {
+        // Open search or a sidebar menu keeps the keyboard focus, for example
+        // the instance chooser a launcher capability opens.
+        if (searchVisible || sidebarMenus.menuOpen) return
         if (page !== "chat" || coworkSessionLoader.item?.visible || coworkEditorLoader.item?.visible) return
         if (coworkEmpty) coworkHomeLoader.item?.forceActiveFocus()
         else composer.focusInput()
@@ -560,11 +563,7 @@ ApplicationWindow {
         onAbilityChosen: identifier => window.startFeatureSession(identifier, null)
         onContentSearchRequested: query => window.openCoworkContentSearch(query)
         onSessionChosen: row => window.selectSidebar(row)
-        // A chosen capability may open the instance chooser, and the content
-        // search entry opens search; either keeps the keyboard focus.
-        onClosed: if (!window.sidebarSwitching) Qt.callLater(() => {
-            if (!window.searchVisible && !sidebarMenus.menuOpen) window.focusWorkArea()
-        })
+        onClosed: if (!window.sidebarSwitching) Qt.callLater(window.focusWorkArea)
     }
     FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString()) }
     WorkspacePicker {
@@ -977,6 +976,14 @@ ApplicationWindow {
                     // hover from rowMouse.
                     readonly property bool featureActive: coworkType && (rowHover.hovered || featurePlus.activeFocus
                                                                          || featureMore.activeFocus || sidebarMenus.menuTypeId === modelData.typeId)
+                    // A tap or a press without an earlier hover reports hover in the
+                    // same event as the press, so the buttons count as shown only
+                    // once that event has been handled.
+                    property bool actionsRevealed: false
+                    onFeatureActiveChanged: {
+                        if (!featureActive) actionsRevealed = false
+                        else Qt.callLater(() => { actionsRevealed = sidebarItem.featureActive })
+                    }
                     // Custom features show their first letter instead of the shared default icon.
                     readonly property bool letterIcon: !!modelData.letter && !coworkGrouped && !coworkMore
                     readonly property bool reordering: window.draggingProjectId.length > 0 && window.draggingProjectId === modelData.id && project
@@ -1003,7 +1010,7 @@ ApplicationWindow {
                                  : rowVisual.lifted ? window.sessionDragColor
                                  : backend.cowork.active && modelData.selected ? Theme.accentBg
                                  : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg
-                                 : rowMouse.containsMouse && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
+                                 : (rowMouse.containsMouse || rowHover.hovered) && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
                         }
                         Glyph {
                             id: sidebarRowGlyph; objectName: "sidebarGlyph_" + modelData.id
@@ -1018,7 +1025,7 @@ ApplicationWindow {
                         Rectangle {
                             // Custom features share one default icon, so their first
                             // character tells them apart, in the feature's colours.
-                            id: featureLetter; objectName: "coworkFeatureLetter_" + (modelData.typeId || "")
+                            id: featureLetter; objectName: "coworkFeatureLetter_" + (sidebarItem.coworkType ? modelData.typeId : modelData.id)
                             visible: sidebarItem.letterIcon
                             x: sidebarRowGlyph.x; anchors.verticalCenter: parent.verticalCenter
                             width: sidebarRowGlyph.width; height: width; radius: 4
@@ -1271,25 +1278,32 @@ ApplicationWindow {
                         objectName: "coworkFeatureNew_" + (modelData.typeId || "")
                         visible: sidebarItem.coworkType && !backend.showArchived
                         opacity: sidebarItem.featureActive ? 1 : 0
-                        hoverEnabled: sidebarItem.featureActive
                         // A press must not focus a hidden button, which would show it;
-                        // Tab still reaches it.
+                        // Tab still reaches it. A press on the hidden button, for
+                        // example a touch tap, acts like a press on the row.
+                        property bool shownAtPress: false
+                        onPressed: shownAtPress = sidebarItem.actionsRevealed
                         focusPolicy: Qt.TabFocus
                         anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width
                         quiet: true; glyph: "plus"
                         hint: sidebarItem.featureActive ? I18n.t("新增会话") : ""
                         Accessible.name: I18n.t("新增会话") + " · " + (modelData.title || "")
-                        onClicked: if (sidebarItem.featureActive) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
+                        onClicked: {
+                            if (shownAtPress) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
+                            else window.selectSidebar(modelData)
+                        }
                     }
                     ActionButton {
                         id: featureMore
                         objectName: "coworkFeatureMore_" + (modelData.typeId || "")
                         visible: sidebarItem.coworkType
                         opacity: sidebarItem.featureActive ? 1 : 0
-                        hoverEnabled: sidebarItem.featureActive
                         // A press must not focus a hidden button, which would show it;
-                        // Tab still reaches it.
+                        // Tab still reaches it. A press on the hidden button, for
+                        // example a touch tap, acts like a press on the row.
+                        property bool shownAtPress: false
+                        onPressed: shownAtPress = sidebarItem.actionsRevealed
                         focusPolicy: Qt.TabFocus
                         anchors.right: parent.right
                         anchors.rightMargin: (backend.showArchived ? 1 : 2) * sidebarContent.rowActionSize
@@ -1298,7 +1312,10 @@ ApplicationWindow {
                         quiet: true; glyph: "more"
                         hint: sidebarItem.featureActive ? I18n.t("更多操作") : ""
                         Accessible.name: I18n.t("更多操作") + " · " + (modelData.title || "")
-                        onClicked: if (sidebarItem.featureActive) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
+                        onClicked: {
+                            if (shownAtPress) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
+                            else window.selectSidebar(modelData)
+                        }
                     }
                     Loader {
                         objectName: "sidebarRowTip_" + modelData.id

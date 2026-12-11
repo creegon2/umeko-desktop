@@ -24,7 +24,8 @@ FocusScope {
     // the launcher text, even when empty; an earlier scope or query is dropped.
     function openFromLauncher(text) {
         debounce.stop()
-        scope.currentIndex = 0
+        includeInput.clear(); excludeInput.clear(); sinceInput.clear(); untilInput.clear()
+        scope.currentIndex = 0; role.currentIndex = 0; validationError = ""
         searchInput.text = text || ""
         searchedContext = ""
         results.currentIndex = -1
