@@ -115,6 +115,32 @@ class CoworkSidebarTests(unittest.TestCase):
         self.assertEqual(self.kinds(cowork.rows, 'office')[-1], ('coworkMore', '查看全部（7）'))
         self.assertIn(pinned, {row['id'] for row in cowork.rows})
 
+    def test_time_view_rows_of_custom_features_carry_the_first_letter(self):
+        controller = self.start()
+        cowork = controller.cowork
+        custom = cowork.saveType(json.dumps({**cowork.typeDetails(''), 'name': '周报助手'}))
+        weekly = self.instance(cowork, custom, '周报助手', self.folder('weekly'))
+        office = self.instance(cowork, 'office', '文档生成', self.folder('docs'))
+        self.session(controller, weekly, '第 49 周周报')
+        self.session(controller, office, '季度汇报 PPT')
+        cowork.refresh_rows()
+        letters = {row['title']: row.get('letter') for row in cowork.recent if row['kind'] == 'session'}
+        self.assertEqual(letters, {'第 49 周周报': '周', '季度汇报 PPT': None})
+
+    def test_view_all_row_uses_one_english_collapse_string(self):
+        controller = self.start()
+        cowork = controller.cowork
+        controller.store.data['ui']['language'] = 'en'
+        office = self.instance(cowork, 'office', '文档生成', self.folder('docs'))
+        for index in range(6):
+            self.session(controller, office, f'conversation {index}')
+        cowork.toggleGroupExpanded('office')
+        more = next(row for row in cowork.rows if row['kind'] == 'coworkMore')
+        # The QML row renders I18n.t("收起"), which english.js maps to "Collapse".
+        self.assertEqual(more['title'], 'Collapse')
+        english = (ROOT / 'app/qml/english.js').read_text(encoding='utf-8')
+        self.assertIn('"收起": "Collapse"', english)
+
     def test_exactly_five_has_no_view_all_row(self):
         controller = self.start()
         cowork = controller.cowork
