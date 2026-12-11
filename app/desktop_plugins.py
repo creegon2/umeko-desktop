@@ -297,6 +297,9 @@ class DesktopPlugins(QObject):
         self.send('scheduled-tasks', {'id':uuid.uuid4().hex, 'operation':'event',
             'arguments':{'name':'scheduledTasks.targetsChanged', 'data':info}})
 
+    from .switch_timing import time_switch as _time_switch
+
+    @_time_switch("desktop_plugins.synchronize")
     def synchronize(self):
         if self.closed:return
         view=self.b._view
@@ -393,6 +396,7 @@ class DesktopPlugins(QObject):
             recent[self.recent_key()]=identifier;self.save();self.changed.emit()
         self.start(identifier);self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}});self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
     @Slot()
+    @_time_switch("desktop_plugins.close_page")
     def closePage(self):
         if not self._page:return
         old=self._page;self._page='';self._selection='';self._error=''

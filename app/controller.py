@@ -652,7 +652,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             reasoning_effort=reconcile_effort(self.store.data["ui"].get("reasoningEffort", "off"), self._reasoning_levels()),
             model=model, provider=provider, greeting=self._welcome_greetings.pop(), portrait=self._welcome_portraits.pop())
 
+    from .switch_timing import time_switch as _time_switch
+
+    @_time_switch("controller.activate")
     def _activate(self, record):
+        from .switch_timing import switch_stage
+
         self._session_preview.cancel()
         previous = self._view
         if previous is not record and previous.speculative and not self._pool.protected(previous):
@@ -667,7 +672,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view = record
         record.scroll_index, record.scroll_y, record.follow_tail = -1, 0.0, True
         self._view_open_generation += 1
-        model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
+        with switch_stage("controller.select_conversation_view"):
+            model = self._conversation_views.select(record.key, self._view_open_generation, staged=self._stage_first_frame)
         if model is not self._chat_model:
             self._chat_model = model
             self.messageModelChanged.emit()
@@ -675,7 +681,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool.touch(record, current=True, dirty=False)
         if not record.cowork:
             if record.workspace:
-                project = self._ensure_project(record.workspace, reopen=True)
+                with switch_stage("controller.ensure_project",
+                                  cross_directory=previous.workspace != record.workspace):
+                    project = self._ensure_project(record.workspace, reopen=True)
                 self.store.data.update(workspace=project["path"], activeProject=project["id"])
             else:
                 self.store.data.update(workspace="", activeProject="")
@@ -705,10 +713,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # signals below update the chat; refresh settings only when they changed.
         if (previous.cowork or record.cowork) and (previous.workspace, previous.cowork) != (record.workspace, record.cowork):
             previous_configuration["workspace"] = None
-        self._cowork.view_changed(previous)
+        with switch_stage("controller.cowork_view_changed"):
+            self._cowork.view_changed(previous)
         if previous_approval != self._dangerous_allowed(record) or any(self.store.data.get(key) != value for key, value in previous_configuration.items()):
-            self.changed.emit()
-        self.chatChanged.emit()
+            with switch_stage("controller.global_changed",
+                              cross_directory=previous.workspace != record.workspace):
+                self.changed.emit()
+        with switch_stage("controller.chat_changed"):
+            self.chatChanged.emit()
         self.attachmentsChanged.emit()
         self.approvalChanged.emit()
         self.editorText.emit(record.draft)
@@ -716,8 +728,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.reasoningChanged.emit()
         self.retryChanged.emit()
         self.backgroundJobsChanged.emit()
-        self.viewChanged.emit()
-        self.agentResourcesChanged.emit()
+        with switch_stage("controller.view_changed"):
+            self.viewChanged.emit()
+        with switch_stage("controller.agent_resources_changed"):
+            self.agentResourcesChanged.emit()
         if record.transcript is not None and record.transcript.partial:
             self._recent_history.complete(record)
 
@@ -727,6 +741,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         elif record.file and not record.process:
             self._pi_warmup.start()
 
+    @_time_switch("controller.refresh_sidebar")
     def _refresh_sidebar(self):
         if self._view.cowork:
             self._cowork.refresh_rows()

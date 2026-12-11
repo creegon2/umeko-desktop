@@ -97,7 +97,10 @@ class SessionPreview(QObject):
         else:
             self.prefetch_timer.start(0)
 
+    from .switch_timing import time_switch as _time_switch
+
     @Slot(str, int)
+    @_time_switch("session_preview.prepare")
     def prepare(self, session_id, token, recent=True):
         """Read a session for display. recent allows a long unindexed
         transcript to appear from its latest messages first."""
@@ -126,6 +129,7 @@ class SessionPreview(QObject):
         self.pending = {'token': token, 'saved': saved, 'recent': recent and not indexed, 'epoch': self.epoch}
         self._start()
 
+    @_time_switch("session_preview.start")
     def _start(self):
         if self.reading or self.controller._closing:
             return
@@ -169,6 +173,7 @@ class SessionPreview(QObject):
         threading.Thread(target=read, daemon=True).start()
 
     @Slot(object)
+    @_time_switch("session_preview.completed")
     def _completed(self, result):
         self.reading = False
         if self.controller._closing:
@@ -199,6 +204,7 @@ class SessionPreview(QObject):
         self._start()
 
     @Slot(int, result=bool)
+    @_time_switch("session_preview.activate")
     def activate(self, token, read_only=False):
         result = self.prepared
         if not result or token != self.request or result['token'] != token:

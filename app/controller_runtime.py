@@ -258,6 +258,9 @@ class PiControllerMixin:
     def _cancel_pi_warmup(self):
         self._pi_warmup.stop()
 
+    from .switch_timing import time_switch as _time_switch
+
+    @_time_switch("controller_runtime.warm_active_pi")
     def _warm_active_pi(self):
         record = self._view
         if (self._closing or self._kernel_busy or record.process or not record.file
