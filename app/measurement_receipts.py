@@ -46,7 +46,7 @@ def changes(current, previous):
             old_count, old_size = previous.get(key, (0, 0))
             if (count, size) != (old_count, old_size):
                 rows.append((key, count - old_count, size - old_size))
-    return sorted(rows, key=lambda row: (-row[2], row[0]))[:TOP_LINES]
+    return sorted(rows, key=lambda row: (-abs(row[2]), row[0]))[:TOP_LINES]
 
 
 def tracebacks(snapshot, lines):
@@ -68,10 +68,15 @@ def tracebacks(snapshot, lines):
     ]
 
 
-def session_sizes(controller):
+def session_sizes(controller, *, light):
     rows = []
     for index, record in enumerate(controller._pool.records.values(), start=1):
         current = record is controller._pool.current
+        body_bytes = record.body_bytes
+        if not light:
+            body_bytes = memory_weight((record.messages, record.history, record.tree, record.resources))
+        elif record.body_dirty:
+            body_bytes = None
         rows.append({
             'ordinal': index,
             'current': current,
@@ -79,7 +84,7 @@ def session_sizes(controller):
             'indexed_rows': record.transcript.count if record.transcript is not None else 0,
             'cached_body_bytes': record.body_bytes,
             'cached_body_dirty': record.body_dirty,
-            'body_shallow_graph_bytes': memory_weight((record.messages, record.history, record.tree, record.resources)),
+            'body_graph_bytes': body_bytes,
             'messages': len(record.messages),
             'subagents': len(record.subagents),
             'subagent_rows_graph_bytes': memory_weight(record.subagents),
@@ -139,11 +144,15 @@ def cache_sizes(controller):
     views = controller._conversation_views
     agents = controller._subagents
     math = math_render._shared
+    child = agents.model
     caches = {
         'transcript_cache_bytes': controller.transcripts.cache.weight,
         'history_presentation_bytes': views.presentation.cache.weight,
         'history_presentation_limit_bytes': views.presentation.cache.limit,
         'chat_prepared_graph_bytes': memory_weight(tuple(view._prepared for view in views.models.values())),
+        'subagent_history_presentation_bytes': child._presentation.cache.weight,
+        'subagent_history_presentation_limit_bytes': child._presentation.cache.limit,
+        'subagent_prepared_graph_bytes': memory_weight(child._prepared),
         'subagent_projections_graph_bytes': memory_weight(agents._projection_cache),
         'subagent_history_graph_bytes': memory_weight(agents._history_cache),
         'subagent_history_entries': len(agents._history_cache),
@@ -218,7 +227,7 @@ def start_measurements(app, engine, controller, directory, *, light=False):
             'python_forced_collection_objects': counts_collected,
             'qml_forced_collection': counts_collected is not None,
             'pool_body_limit_bytes': controller._pool.body_limit,
-            'sessions': session_sizes(controller),
+            'sessions': session_sizes(controller, light=light),
             'caches': cache_sizes(controller),
         }
         receipt['end_qpc_ns'] = time.perf_counter_ns()
