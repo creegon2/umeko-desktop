@@ -1,4 +1,4 @@
-"""Cowork sidebar grouped by feature (issue #432) in the real QML window.
+"""Cowork sidebar grouped by feature (issue #432) in the application window, offscreen.
 
 Offscreen run from source: feature rows, plus and feature menus for 0, 1 and
 several instances, rename and delete confirmations, archive menus, scroll
