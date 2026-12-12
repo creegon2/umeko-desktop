@@ -9,10 +9,16 @@ from __future__ import annotations
 import ctypes
 from functools import lru_cache
 import json
+import logging
 import os
 from pathlib import Path
 import struct
 import sys
+import threading
+
+_LOG = logging.getLogger(__name__)
+_WARNED_PANICS: set[str] = set()
+_WARN_LOCK = threading.Lock()
 
 
 LIBRARY_NAME = ('umeko_core.dll' if sys.platform == 'win32' else
@@ -126,6 +132,9 @@ def _library():
             lib.umeko_core_classify_diff_lines.restype = ctypes.c_bool
             lib.umeko_core_diff_free.argtypes = [ctypes.c_void_p]
             lib.umeko_core_diff_free.restype = None
+        if hasattr(lib, 'umeko_core_take_last_panic'):
+            lib.umeko_core_take_last_panic.argtypes = []
+            lib.umeko_core_take_last_panic.restype = ctypes.c_bool
         return lib
     except (AttributeError, OSError):
         return None
@@ -137,6 +146,25 @@ def available() -> bool:
 
 def reset_cache() -> None:
     _library.cache_clear()
+    with _WARN_LOCK:
+        _WARNED_PANICS.clear()
+
+
+def _check_panic(lib, func_name: str, input_len: int) -> bool:
+    take = getattr(lib, 'umeko_core_take_last_panic', None)
+    if take is None or not take():
+        return False
+    with _WARN_LOCK:
+        first = func_name not in _WARNED_PANICS
+        if first:
+            _WARNED_PANICS.add(func_name)
+    if first:
+        _LOG.warning(
+            'umeko-core panicked in %s (input_len=%d); falling back to Python',
+            func_name,
+            input_len,
+        )
+    return True
 
 
 def highlight(text: str, language: str, max_spans: int):
@@ -148,6 +176,7 @@ def highlight(text: str, language: str, max_spans: int):
     lang = language.encode('ascii', 'ignore')
     view = _HighlightView()
     if not lib.umeko_core_highlight(src, len(src), lang, len(lang), max_spans, ctypes.byref(view)):
+        _check_panic(lib, 'highlight', len(src))
         return None
     try:
         if view.overflow or view.count == 0:
@@ -175,6 +204,7 @@ def fenced_ranges(text: str):
     src = text.encode('utf-8')
     view = _FencedView()
     if not lib.umeko_core_fenced_ranges(src, len(src), ctypes.byref(view)):
+        _check_panic(lib, 'fenced_ranges', len(src))
         return None
     try:
         if view.count == 0:
@@ -193,6 +223,7 @@ def scan_links(text: str):
     src = text.encode('utf-8')
     view = _LinkView()
     if not lib.umeko_core_scan_links(src, len(src), ctypes.byref(view)):
+        _check_panic(lib, 'scan_links', len(src))
         return None
     try:
         if view.count == 0:
@@ -211,6 +242,7 @@ def split_blocks(text: str, markdown: bool = True, compact: bool = False):
     src = text.encode('utf-8')
     view = _BytesView()
     if not lib.umeko_core_split_blocks(src, len(src), bool(markdown), bool(compact), ctypes.byref(view)):
+        _check_panic(lib, 'split_blocks', len(src))
         return None
     try:
         if view.len == 0:
@@ -229,6 +261,7 @@ def render_markdown_html(text: str, dark: bool = False, base_px: int = 13):
     src = text.encode('utf-8')
     view = _BytesView()
     if not lib.umeko_core_render_markdown_html(src, len(src), bool(dark), max(10, int(base_px)), ctypes.byref(view)):
+        _check_panic(lib, 'render_markdown_html', len(src))
         return None
     try:
         return ctypes.string_at(view.data, view.len).decode('utf-8')
@@ -242,7 +275,10 @@ def is_code_path(text: str):
     if lib is None or not hasattr(lib, 'umeko_core_is_code_path'):
         return None
     src = text.encode('utf-8')
-    return bool(lib.umeko_core_is_code_path(src, len(src)))
+    result = bool(lib.umeko_core_is_code_path(src, len(src)))
+    if _check_panic(lib, 'is_code_path', len(src)):
+        return None
+    return result
 
 
 def classify_diff_lines(text: str):
@@ -253,6 +289,7 @@ def classify_diff_lines(text: str):
     src = text.encode('utf-8')
     view = _DiffView()
     if not lib.umeko_core_classify_diff_lines(src, len(src), ctypes.byref(view)):
+        _check_panic(lib, 'classify_diff_lines', len(src))
         return None
     try:
         if view.count == 0:

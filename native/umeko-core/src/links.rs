@@ -159,6 +159,19 @@ enum UrlVerdict {
     Valid { implicit_https: bool, needs_idna: bool },
 }
 
+#[inline]
+fn strip_ascii_prefix<'a>(text: &'a str, prefix: &[u8]) -> Option<&'a str> {
+    if text
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    {
+        text.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
 fn validate_url(text: &str) -> UrlVerdict {
     if text.is_empty() || text.trim().len() != text.len() {
         return UrlVerdict::Invalid;
@@ -169,12 +182,11 @@ fn validate_url(text: &str) -> UrlVerdict {
         }
     }
 
-    let bytes = text.as_bytes();
-    let (explicit, after_scheme) = if bytes.len() >= 7 && text[..7].eq_ignore_ascii_case("http://") {
-        (true, &text[7..])
-    } else if bytes.len() >= 8 && text[..8].eq_ignore_ascii_case("https://") {
-        (true, &text[8..])
-    } else if bytes.len() >= 4 && text[..4].eq_ignore_ascii_case("www.") {
+    let (explicit, after_scheme) = if let Some(rest) = strip_ascii_prefix(text, b"http://") {
+        (true, rest)
+    } else if let Some(rest) = strip_ascii_prefix(text, b"https://") {
+        (true, rest)
+    } else if strip_ascii_prefix(text, b"www.").is_some() {
         (false, text)
     } else {
         return UrlVerdict::Invalid;
@@ -369,9 +381,9 @@ pub fn scan_links(src: &str) -> Vec<LinkSpan> {
             if j + 1 < n && bytes[j] == b']' && bytes[j + 1] == b'(' {
                 let url_start = j + 2;
                 let rem = &src[url_start..];
-                let starts_web = rem.len() >= 7 && rem.is_char_boundary(7) && rem[..7].eq_ignore_ascii_case("http://")
-                    || rem.len() >= 8 && rem.is_char_boundary(8) && rem[..8].eq_ignore_ascii_case("https://")
-                    || rem.len() >= 4 && rem.is_char_boundary(4) && rem[..4].eq_ignore_ascii_case("www.");
+                let starts_web = strip_ascii_prefix(rem, b"http://").is_some()
+                    || strip_ascii_prefix(rem, b"https://").is_some()
+                    || strip_ascii_prefix(rem, b"www.").is_some();
                 if starts_web {
                     // Greedy scan of `[^\s<>]+` and find last `)` within it (matches regex behavior)
                     let mut run_end = url_start;

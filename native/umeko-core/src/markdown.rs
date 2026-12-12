@@ -770,7 +770,7 @@ fn find_delim(s: &str, delim: &str) -> Option<usize> {
     let db = delim.as_bytes();
     let mut i = 0usize;
     while i + db.len() <= bytes.len() {
-        if bytes[i] == b'\\' {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
             i += 2;
             continue;
         }
@@ -797,7 +797,7 @@ fn find_single_delim(s: &str, d: u8) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'\\' {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
             i += 2;
             continue;
         }
@@ -832,7 +832,7 @@ fn parse_md_link(s: &str) -> Option<(&str, &str, usize)> {
     let mut i = 1usize;
     let mut depth = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'\\' {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii() {
             i += 2;
             continue;
         }
@@ -853,7 +853,7 @@ fn parse_md_link(s: &str) -> Option<(&str, &str, usize)> {
     let mut j = i + 2;
     let mut pdepth = 0usize;
     while j < bytes.len() {
-        if bytes[j] == b'\\' {
+        if bytes[j] == b'\\' && j + 1 < bytes.len() && bytes[j + 1].is_ascii() {
             j += 2;
             continue;
         }

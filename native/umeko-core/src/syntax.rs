@@ -225,7 +225,7 @@ fn scan_quoted(bytes: &[u8], i: usize, quote: u8, allow_multiline: bool, allow_e
     let mut j = i + 1;
     while j < bytes.len() {
         let b = bytes[j];
-        if allow_escape && b == b'\\' && j + 1 < bytes.len() {
+        if allow_escape && b == b'\\' && j + 1 < bytes.len() && bytes[j + 1].is_ascii() {
             j += 2;
             continue;
         }
@@ -244,7 +244,7 @@ fn scan_quoted(bytes: &[u8], i: usize, quote: u8, allow_multiline: bool, allow_e
 fn scan_triple_quoted(bytes: &[u8], i: usize, quote: u8) -> usize {
     let mut j = i + 3;
     while j < bytes.len() {
-        if bytes[j] == b'\\' && j + 1 < bytes.len() {
+        if bytes[j] == b'\\' && j + 1 < bytes.len() && bytes[j + 1].is_ascii() {
             j += 2;
             continue;
         }
