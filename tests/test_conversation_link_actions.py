@@ -41,10 +41,14 @@ def offscreen_suite():
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickWindow  # Register the window Python wrapper.
     from PySide6.QtWidgets import QApplication
+    from app import native_core
     from app.conversation_state import ConversationState
     from app.syntax_highlight import register_text_types
     from app.text_links import resolve_spans
     import shiboken6
+
+    if not native_core.available():
+        raise AssertionError("The native text engine must be available for these tests")
 
     application = QApplication.instance() or QApplication([])
     if os.name == "nt":
@@ -101,6 +105,10 @@ def offscreen_suite():
             self.changed.emit()
             settle()
 
+        @Slot(str, bool, int, result=str)
+        def renderMarkdownHtml(self, text, dark, base_px):
+            return native_core.render_markdown_html(text, dark, base_px) or ""
+
         @Slot(str)
         def openConversationUrl(self, url):
             self.calls.append(("url", url))
@@ -120,6 +128,7 @@ ApplicationWindow {
     width: 900; height: 680; visible: true; color: Umeko.Theme.bg
     title: "Conversation link fixture"
     property string earlierText: ""
+    function usesRichText(editor) { return editor.textFormat === TextEdit.RichText }
     function linkAtOffset(editor, offset) {
         const r = editor.positionToRectangle(offset)
         return editor.conversationLinkAt(r.x + 1, r.y + r.height / 2)
@@ -200,7 +209,10 @@ ApplicationWindow {
             raise AssertionError("Missing QML object: " + name)
 
         def prose(self):
-            return self.find("selectText_0_0")
+            editor = self.find("selectText_0_0")
+            if not qml_call(self.window, "usesRichText", editor):
+                raise AssertionError("Expected the real Markdown renderer to produce RichText")
+            return editor
 
         @staticmethod
         def document(editor):
@@ -344,12 +356,9 @@ ApplicationWindow {
                 with self.subTest(editor=editor.objectName()):
                     self.assertTrue(all(value in h.document(editor).toPlainText() for value in values))
                     anchors = h.anchors(editor)
-                    # Qt's Markdown importer supplies http for reply www
-                    # anchors; plain tool-output scanning supplies https.
-                    www_target = ("http://www.example.org/guide" if editor.objectName() == "selectText_0_0"
-                                  else "https://www.example.org/guide")
+                    # Bare www links use HTTPS in native Markdown and plain tool output.
                     self.assertEqual([row["info"]["target"] for row in anchors], [
-                        "http://example.com/http", "https://example.com/https", www_target])
+                        "http://example.com/http", "https://example.com/https", "https://www.example.org/guide"])
                     self.assertEqual([row["info"]["kind"] for row in anchors], ["url"] * 3)
 
         def test_assistant_web_inline_code_and_fenced_code(self):
@@ -367,14 +376,15 @@ ApplicationWindow {
         def test_markdown_web_anchors_remain_and_local_unsafe_targets_are_stripped(self):
             h = self.h
             h.backend.update(messageText=("[HTTP](http://example.com/http) [HTTPS](https://example.com/https) "
-                "[WWW](www.example.org/guide) [Local](src/app.py:12) [File](file:///tmp/readme) "
+                "[WWW](https://www.example.org/guide) [Relative](www.example.org/guide) "
+                "[Local](src/app.py:12) [File](file:///tmp/readme) "
                 "[Unsafe](javascript:alert) [Bare](example.com)"))
             editor = h.prose()
             anchors = h.anchors(editor)
             self.assertEqual([row["info"]["target"] for row in anchors], [
                 "http://example.com/http", "https://example.com/https", "https://www.example.org/guide"])
             self.assertEqual([row["text"] for row in anchors], ["HTTP", "HTTPS", "WWW"])
-            for label in ("Local", "File", "Unsafe", "Bare"):
+            for label in ("Relative", "Local", "File", "Unsafe", "Bare"):
                 self.assertIn(label, h.document(editor).toPlainText())
 
         def test_left_and_context_web_actions_use_recorders(self):
@@ -437,9 +447,7 @@ ApplicationWindow {
                     fonts.append((font.families(), font.pointSizeF(), font.pixelSize(), font.weight(), font.italic()))
                 return document.toPlainText(), document.blockCount(), fonts
             before = appearance()
-            # Qt's Markdown importer may already expose native HTTP anchors.
-            # Streaming suppresses the conversation decorator, preserving that
-            # existing importer behavior and the original rendered document.
+            # The bare URL gets its conversation anchor after the stream.
             streaming_anchors = h.anchors(editor)
             self.assertTrue(all(not row["info"] for row in streaming_anchors))
             self.assertFalse(any(row["href"].startswith("umeko-conversation:")
