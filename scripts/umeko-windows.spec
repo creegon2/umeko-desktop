@@ -83,8 +83,13 @@ binaries = [
     (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
     (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
     (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
+    (str(root / "build/local-capabilities/umeko-local-capabilities.exe"), "local-capabilities"),
     (str(root / "build/pet-speech/umeko_pet_speech.dll"), "pet-speech"),
+    (str(root / "build/umeko-core/umeko_core.dll"), "umeko-core"),
 ]
+transcript_worker = root / "build/transcript-worker/umeko-transcript-worker.exe"
+if transcript_worker.is_file():
+    binaries.append((str(transcript_worker), "transcript-worker"))
 hidden_imports = ["zoneinfo"]
 for package in ("pypinyin", "tzdata"):
     package_data, package_binaries, package_imports = collect_all(package)

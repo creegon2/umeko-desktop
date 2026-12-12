@@ -1,0 +1,634 @@
+"""Qt and agent adapters for the native versioned asset library."""
+from __future__ import annotations
+
+from contextlib import suppress
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile, TemporaryFile
+from threading import Lock, Thread
+from time import time_ns
+from uuid import uuid4
+
+from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
+from .legacy_local_assets import scan_generation_assets
+from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS
+from .update_proxy import system_proxy
+from .windows_job import assign_subprocess, run_managed
+
+
+OCR_CAPABILITIES = frozenset(('quick-ocr', 'complex-ocr'))
+READY = ('installed', 'bundled')
+DOWNLOAD_OPERATIONS = ('download', 'installProvider', 'deploy')
+QUICK_OPERATIONS = ('initialize', 'list', 'get')
+DIAGNOSTIC_LOG_ENV = 'UMEKO_LOCAL_CAPABILITIES_DIAGNOSTICS'
+
+
+def _diagnostic(event):
+    if target := os.environ.get(DIAGNOSTIC_LOG_ENV):
+        with suppress(OSError), open(target, 'a', encoding='utf-8') as log:
+            log.write(f'local-capabilities timestamp_ms={time_ns() // 1_000_000} {event}\n')
+
+
+def _trace_job_done(name, result):
+    if name.startswith('local-capabilities:'):
+        _diagnostic(f'job_done_emitted token={name} ok={result["ok"]}')
+
+
+def _invalid_response(operation, returncode):
+    code = str(returncode)
+    if os.name == 'nt':
+        code = f'0x{returncode & 0xffffffff:08X}'
+    return ValueError(f'本地能力组件未返回有效结果 / Invalid asset manager response ({operation}, exit {code})')
+
+
+def _read_result(executable, request, timeout):
+    # A Windows process started concurrently can inherit an open pipe writer.
+    # Read the result after the helper exits without waiting for that writer.
+    with TemporaryFile() as source, TemporaryFile() as output:
+        source.write(json.dumps(request).encode('utf-8'))
+        source.seek(0)
+        process = run_managed([str(executable)], stdin=source, stdout=output,
+                              stderr=subprocess.DEVNULL, timeout=timeout,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        output.seek(0)
+        try:
+            response = json.load(output)
+        except ValueError:
+            raise _invalid_response(request['operation'], process.returncode) from None
+        return response, process.returncode
+
+
+def _read_download(executable, request, timeout, progress):
+    response = {}
+    with subprocess.Popen([str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process:
+        assign_subprocess(process)
+
+        def read_output():
+            for line in process.stdout:
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(message, dict):
+                    if 'progress' in message:
+                        progress(message['progress'])
+                    else:
+                        response.update(message)
+
+        reader = Thread(target=read_output, daemon=True)
+        reader.start()
+        try:
+            try:
+                with process.stdin:
+                    process.stdin.write(json.dumps({**request, 'progress': True}))
+            except BrokenPipeError:
+                # A child that exits during startup can close stdin before it reads the request.
+                pass
+            process.wait(timeout=timeout)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            reader.join()
+    return response, process.returncode
+
+
+def request_assets(resources, root, operation, *, binary=None, timeout=None, on_progress=None, **arguments):
+    executable = 'umeko-local-capabilities.exe' if os.name == 'nt' else 'umeko-local-capabilities'
+    if binary is None:
+        bundle = getattr(sys, '_MEIPASS', '')
+        binary = (Path(bundle) / 'local-capabilities' if bundle else
+                  resources / 'build/local-capabilities') / executable
+    if not binary.is_file():
+        raise ValueError('本地能力组件未构建 / The native local capabilities component has not been built')
+    request = {'operation': operation, 'root': str(root), 'resources': str(resources), **arguments}
+    if timeout is None:
+        timeout = 15 if operation in QUICK_OPERATIONS else 3660
+    try:
+        if on_progress is None:
+            response, returncode = _read_result(binary, request, timeout)
+        else:
+            response, returncode = _read_download(binary, request, timeout, on_progress)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f'本地能力组件响应超时 / Asset manager timed out ({operation}, {timeout}s)') from None
+    if not isinstance(response, dict) or not isinstance(response.get('ok'), bool):
+        raise _invalid_response(operation, returncode)
+    if not response['ok']:
+        raise ValueError(response.get('error', 'Asset operation failed'))
+    if returncode or 'result' not in response:
+        raise _invalid_response(operation, returncode)
+    return response['result']
+
+
+def local_path(path):
+    local = Path(path)
+    if not local.is_absolute() or str(local).startswith(('\\\\', '//')):
+        raise ValueError('请选择本机的绝对路径 / Use an absolute local path')
+    return local.resolve()
+
+
+def library_root(profile):
+    try:
+        selected = json.loads((profile / 'local-capabilities.json').read_text(encoding='utf-8')).get('root', '')
+        if selected:
+            return local_path(selected)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return profile.resolve() / 'local-capabilities'
+
+
+class LocalCapabilities(QObject):
+    changed = Signal()
+    assetsChanged = Signal()
+    downloadsChanged = Signal()
+    downloadEvents = Signal(str, object)
+    refreshRequested = Signal()
+    operationFinished = Signal(str, object)
+    _legacyScanDone = Signal(object)
+
+    def __init__(self, backend):
+        super().__init__(backend)
+        self.b = backend
+        self.config_file = backend.store.directory / 'local-capabilities.json'
+        self.default_root = backend.store.directory.resolve() / 'local-capabilities'
+        self._root = library_root(backend.store.directory)
+        self._rows = {}
+        self._platform = ''
+        self._error = ''
+        self._pending = None
+        self._pending_login = None
+        self._download_active = ''
+        self._download_queue = {}
+        self._download_progress = {}
+        self._download_failed = {}
+        self.downloadEvents.connect(self._on_download_events)
+        self._deployment = LocalProviderDeployment(self)
+        self._lock = Lock()
+        self._refresh_again = False
+        self._legacy_scan_running = False
+        self._legacy_scan_next = None
+        self.refreshRequested.connect(self._refresh_after_prepare)
+        if os.environ.get(DIAGNOSTIC_LOG_ENV):
+            # This observer runs in the emitting thread and only records diagnostics.
+            self.b.jobDone.connect(_trace_job_done, Qt.ConnectionType.DirectConnection)
+        self.b.jobDone.connect(self._complete, Qt.ConnectionType.QueuedConnection)
+        self._legacyScanDone.connect(self._finish_legacy_scan, Qt.ConnectionType.QueuedConnection)
+        QTimer.singleShot(0, self.refresh)
+
+    @Property(str, notify=changed)
+    def root(self):
+        return str(self._root)
+
+    @Property(bool, notify=changed)
+    def busy(self):
+        return self._pending is not None or bool(self._download_queue)
+
+    @Property('QVariantMap', notify=downloadsChanged)
+    def downloads(self):
+        return {'active': self._download_active, 'queued': list(self._download_queue),
+                'progress': self._download_progress, 'failed': self._download_failed}
+
+    @Slot(str, object)
+    def _on_download_events(self, token, changes):
+        if self._pending and self._pending[0] == token:
+            self._download_progress.update(changes)
+            self.downloadsChanged.emit()
+
+    @Property(str, notify=changed)
+    def activeAsset(self):
+        return self._pending[1] if self._pending else ''
+
+    @Property(str, notify=changed)
+    def error(self):
+        return self._error
+
+    @Property('QVariantList', notify=changed)
+    def rows(self):
+        return list(self._rows.values())
+
+    @Property('QVariantList', notify=changed)
+    def providerRows(self):
+        return self._deployment.provider_rows(self._rows) if self._rows else []
+
+    @Property('QVariantList', notify=changed)
+    def displayAssets(self):
+        return [{**row, 'optional': self._deployment.is_voice(row) and row['id'] != DEFAULT_VOICE,
+                 'defaultVoice': row['id'] == DEFAULT_VOICE,
+                 'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
+                for row in self.rows if row['capability'] != 'provider-package']
+
+    def connect_providers(self, plugins):
+        plugins.changed.connect(self.changed)
+        plugins.finished.connect(self._provider_finished)
+        plugins.finished.connect(lambda *_: self.refreshRequested.emit())
+
+    def paths(self, identifier, *, version=None):
+        row = self._rows.get(identifier, {})
+        if version is not None and version != row.get('version'):
+            return row.get('previousPaths', {}).get(version, {})
+        return row.get('paths', {}) if row.get('state') in READY else {}
+
+    def tts_directory(self, voice):
+        return self._request(self._root, 'tts-view', id=voice)['models']
+
+    def snapshot(self, selector=''):
+        rows = self.rows
+        providers = self.providerRows
+        if selector:
+            providers = [row for row in providers if row['id'] == selector]
+            rows = [row for row in rows if selector in (row['capability'], row['id'])]
+            if not rows and not self.busy and not self.error:
+                raise ValueError('Unknown local capability or asset')
+        return {'root': self.root, 'platform': self._platform, 'assets': rows, 'providers': providers,
+                'busy': self.busy, 'activeAsset': self.activeAsset, 'error': self.error}
+
+    def _request(self, root, operation, **arguments):
+        return request_assets(self.b.root, root, operation, **arguments)
+
+    def _catalog_snapshot(self, root):
+        _diagnostic('catalog_request')
+        snapshot = self._request(root, 'list')
+        _diagnostic('catalog_response')
+        return snapshot
+
+    def _scan_legacy_assets(self, snapshot):
+        # Credential and filesystem lookups are optional enrichment. Keep one
+        # scan in flight and retain only the latest snapshot while it runs.
+        self._legacy_scan_next = snapshot
+        if self._legacy_scan_running:
+            return
+        plugins = getattr(self.b, 'providerPlugins', None)
+        self._legacy_scan_next = None
+        if plugins is None:
+            return
+        self._legacy_scan_running = True
+
+        def scan():
+            _diagnostic('legacy_scan_start')
+            try:
+                accounts = tuple(self.b.store.data['providers'])
+                selected = {row['providerId'] for row in self.b.store.data['multimodal'].values()}
+                accounts = sorted(accounts, key=lambda account: account['id'] not in selected)
+                sources = scan_generation_assets(self.b.store.directory, plugins, accounts, snapshot)
+            except Exception as exc:
+                _diagnostic(f'legacy_scan_failed type={type(exc).__name__}')
+                sources = None
+            _diagnostic('legacy_scan_done')
+            self._legacyScanDone.emit(sources)
+
+        worker = Thread(target=scan, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError as exc:
+            self._legacy_scan_running = False
+            _diagnostic(f'legacy_scan_failed type={type(exc).__name__}')
+
+    @Slot(object)
+    def _finish_legacy_scan(self, sources):
+        self._legacy_scan_running = False
+        if self.b._closing:
+            return
+        if self._legacy_scan_next is not None:
+            self._scan_legacy_assets(self._legacy_scan_next)
+            return
+        if sources is None:
+            return
+        rows = {}
+        for identifier, row in self._rows.items():
+            item = dict(row)
+            if paths := sources.get(identifier):
+                item['legacyPaths'] = paths
+            else:
+                item.pop('legacyPaths', None)
+            rows[identifier] = item
+        if rows != self._rows:
+            self._rows = rows
+            self.assetsChanged.emit()
+            self.changed.emit()
+
+    def prepare(self, selector, root=None, route=None, *, publish=True, report=None):
+        """Prepare one capability for the existing synchronous Study tool or the job worker."""
+        root = root or self._root
+        with self._lock:
+            catalog = self._request(root, 'list')
+            rows = [row for row in catalog['assets'] if selector in (row['capability'], row['id'])]
+            if not rows:
+                raise ValueError('Unknown local capability or asset')
+            if selector == 'speech-output':
+                rows = [row for row in rows if row['id'] in ('tts-engine', 'tts-shared', DEFAULT_VOICE)]
+            if any(row['state'] == 'unsupported' for row in rows):
+                raise ValueError('This capability is unavailable on the current platform')
+            connection = {}
+            if route is not None and any(row['state'] not in READY for row in rows):
+                options = route(next(row['source']['url'] for row in rows if row['state'] not in READY))
+                if not options.get('ok'):
+                    raise ValueError('Could not resolve the download route')
+                connection = {'proxy': options.get('proxy', ''), 'caFile': options.get('caFile') or None}
+            if report:
+                report({row['id']: {'state': 'queued', 'total': row['source']['bytes'],
+                                    'bytes': row.get('partialBytes', 0)}
+                        for row in rows if row['state'] not in READY})
+            prepared = []
+            preferred_routes = {}
+            for row in rows:
+                if row['state'] in READY:
+                    prepared.append(row)
+                    continue
+                identifier = row['id']
+                options = dict(connection)
+                proxy = ''
+                if route is None:
+                    proxy = system_proxy(row['source']['url'])
+                    options.update(systemProxy=proxy, preferDirect=preferred_routes.get(proxy) == 'direct')
+                if report:
+                    options['on_progress'] = lambda update: report({identifier: update})
+                asset = self._request(root, 'download', id=identifier, **options)
+                if proxy and asset.get('downloadRoute'):
+                    preferred_routes[proxy] = asset['downloadRoute']
+                prepared.append(asset)
+                if report:
+                    report({identifier: {'state': 'done', 'total': row['source']['bytes'],
+                                         'bytes': row['source']['bytes']}})
+        if publish:
+            self.refreshRequested.emit()
+        return {'assets': prepared}
+
+    def _start(self, selector, action, *, root=None, download=False):
+        if self._pending:
+            raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+        root = root or self._root
+        token = 'local-capabilities:' + uuid4().hex
+        self._pending = (token, selector)
+        if download:
+            self._download_active = selector
+            self._download_failed.pop(selector, None)
+            self.downloadsChanged.emit()
+        self._error = ''
+        self.changed.emit()
+
+        def run():
+            try:
+                if download:
+                    value = action(root, lambda update: self.downloadEvents.emit(token, update))
+                else:
+                    value = action(root)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                value = {'state': 'error', 'message': str(exc)}
+            try:
+                snapshot = self._catalog_snapshot(root)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                if not value or value.get('state') != 'error':
+                    raise
+                snapshot = None
+            _diagnostic(f'worker_done token={token}')
+            return {'snapshot': snapshot, **(value or {})}
+        self.b._job(token, run)
+        return True
+
+    @Slot()
+    def _refresh_after_prepare(self):
+        if self._pending:
+            self._refresh_again = True
+        else:
+            self.refresh()
+
+    @Slot()
+    def refresh(self):
+        if not self._pending and not self.b._closing:
+            self._start('', lambda root: None)
+
+    def enqueue(self, operation, identifier, path=''):
+        if operation in ('installProvider', 'uninstallProvider', 'deploy'):
+            weight = self._rows.get(identifier, {}) if operation == 'deploy' else {}
+            capability = weight.get('capability', '') if operation == 'deploy' else identifier
+            if capability not in PROVIDERS or (operation == 'deploy' and weight.get('kind') != 'weights'):
+                raise ValueError('未知本地供应商或权重 / Unknown local Provider or weight')
+            if self.b._models_busy():
+                raise ValueError('请等待当前任务结束后管理供应商')
+            if operation == 'uninstallProvider':
+                return self._start(identifier, lambda root: {'uninstall': capability})
+            provider = next((row for row in self.providerRows if row['id'] == capability), {})
+            if not provider.get('available'):
+                raise ValueError('当前平台没有可安装的本地供应商')
+            spec = PROVIDERS[capability]
+            bundled = self._deployment.bundled_source(spec.plugin) if not spec.package else None
+            return self._start(identifier, lambda root, report: self._deployment.prepare(
+                capability, root, weight_id=identifier if weight else '', bundled=bundled, report=report),
+                download=True)
+        if operation == 'migrate':
+            row = self._rows.get(identifier, {})
+            paths = row.get('legacyPaths', {})
+            if not paths or not row.get('source') or row['state'] in READY:
+                raise ValueError('没有可迁移的旧版文件')
+
+            def migrate(root):
+                anchor, raw = next(iter(paths.items()))
+                path = local_path(raw)
+                if not path.exists():
+                    raise ValueError('找不到旧版文件，请刷新后重试')
+                return {'asset': self._request(root, 'migrate', id=identifier, path=str(path), anchor=anchor)}
+
+            return self._start(identifier, migrate)
+        if operation not in ('download', 'import', 'verify', 'remove'):
+            raise ValueError('Unknown asset operation')
+        if operation == 'download':
+            return self._start(identifier, lambda root, report: self.prepare(
+                identifier, root, publish=False, report=report), download=True)
+        if operation == 'remove':
+            row = self._rows.get(identifier, {})
+            if not row.get('removable') or row['capability'] == 'provider-package':
+                raise ValueError('只能删除此资产库安装的组件')
+            spec = PROVIDERS.get(row['capability'])
+            if self.b._models_busy() or (spec and any(
+                account.get('pluginId') == spec.plugin and self.b.providerPlugins._account_in_use(account['id'])
+                for account in self.b.store.data['providers']
+            )):
+                raise ValueError('请等待当前任务结束后删除本地组件')
+            return self._start(identifier, lambda root: {
+                'asset': self._request(root, 'remove', id=identifier), 'removed': identifier})
+        arguments = {'id': identifier}
+        if operation == 'import':
+            local = local_path(path)
+            if not local.is_file():
+                raise ValueError('请选择要加载的资产文件 / Select a local asset file')
+            arguments['path'] = str(local)
+        return self._start(identifier, lambda root: {'asset': self._request(root, operation, **arguments)})
+
+    @Slot(str)
+    def openAssetDirectory(self, identifier):
+        row = self._rows.get(identifier, {})
+        paths = [row.get('directory'), *row.get('legacyPaths', {}).values()]
+        if row.get('state') == 'bundled':
+            paths.extend(row.get('paths', {}).values())
+        for value in paths:
+            if not value:
+                continue
+            try:
+                path = local_path(value)
+                if path.exists():
+                    self.b.openChatboxPath(str(path if path.is_dir() else path.parent), False)
+                    return
+            except (OSError, ValueError, RuntimeError):
+                continue
+        self.b.toast.emit('文件已移动或不存在')
+
+    @Slot(str, str, str)
+    def perform(self, operation, identifier, url=''):
+        try:
+            if operation in DOWNLOAD_OPERATIONS and self.busy:
+                if identifier != self._download_active and identifier not in self._download_queue:
+                    self._download_queue[identifier] = operation
+                    self._download_failed.pop(identifier, None)
+                    self.downloadsChanged.emit()
+                return
+            self.enqueue(operation, identifier, QUrl(url).toLocalFile() if url else '')
+        except (ValueError, OSError) as exc:
+            self._error = str(exc)
+            self.changed.emit()
+
+    def change_root(self, path):
+        root = local_path(path) if path else self.default_root
+
+        def select(target):
+            target.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                # Validate the library before recording the new preference.
+                self._request(target, 'initialize')
+                with NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.config_file.parent,
+                                        prefix='.local-capabilities-', delete=False) as temporary:
+                    staged = Path(temporary.name)
+                    json.dump({'root': str(target)}, temporary, ensure_ascii=False)
+                try:
+                    staged.replace(self.config_file)
+                finally:
+                    staged.unlink(missing_ok=True)
+            return {'selectedRoot': str(target)}
+        return self._start('', select, root=root)
+
+    @Slot(str)
+    def chooseRoot(self, url):
+        try:
+            self.change_root(QUrl(url).toLocalFile() if url else '')
+        except (ValueError, OSError) as exc:
+            self._error = str(exc)
+            self.changed.emit()
+
+    @Slot(str, 'QVariantMap')
+    @Slot(str, object)
+    def _complete(self, name, result):
+        if not name.startswith('local-capabilities:'):
+            return
+        _diagnostic(f'completion_received token={name}')
+        if not self._pending or name != self._pending[0]:
+            _diagnostic(f'completion_ignored token={name}')
+            return
+        snapshot = None
+        try:
+            if result['ok']:
+                value = dict(result['value'])
+                snapshot = value.pop('snapshot')
+                self._apply_catalog(snapshot, value.get('selectedRoot'))
+                result = {'ok': True, 'value': value}
+                if deployment := value.get('deployment'):
+                    identifier = self._deployment.begin(deployment)
+                    self._pending_login = (name, identifier, deployment)
+                    self.changed.emit()
+                    if snapshot is not None:
+                        self._scan_legacy_assets(snapshot)
+                    return
+                if capability := value.get('uninstall'):
+                    result['value'] = self._deployment.uninstall(capability)
+                if identifier := value.get('removed'):
+                    self._deployment.unregister_removed_voice(self._rows[identifier])
+        except Exception as exc:
+            result = self._completion_error(exc)
+        self._finish_operation(name, result)
+        if snapshot is not None and result['ok']:
+            self._scan_legacy_assets(snapshot)
+
+    def _apply_catalog(self, snapshot, selected_root):
+        if snapshot is None:
+            return
+        root = Path(selected_root) if selected_root else self._root
+        if snapshot['root'] != str(root):
+            raise ValueError('本地能力目录与请求不匹配 / Asset library root mismatch')
+        platform = snapshot['platform']
+        rows = {row['id']: row for row in snapshot['assets']}
+        if root == self._root:
+            for identifier, row in rows.items():
+                if paths := self._rows.get(identifier, {}).get('legacyPaths'):
+                    rows[identifier] = {**row, 'legacyPaths': paths}
+        old = self._rows
+        self._platform = platform
+        self._rows = rows
+        if selected_root:
+            self._root = root
+            self._download_failed.clear()
+            self.downloadsChanged.emit()
+        if rows != old:
+            self.assetsChanged.emit()
+
+    @staticmethod
+    def _completion_error(error):
+        kind = type(error).__name__
+        _diagnostic(f'completion_failed type={kind}')
+        message = (str(error) if isinstance(error, (OSError, RuntimeError, ValueError))
+                   else f'无法应用本地能力结果 / Could not apply asset manager result ({kind})')
+        return {'ok': False, 'value': message}
+
+    @Slot(str, object)
+    def _provider_finished(self, identifier, payload):
+        pending = self._pending_login
+        if not pending or identifier != pending[1]:
+            return
+        name, _, deployment = pending
+        self._pending_login = None
+        try:
+            if payload.get('cancelled') or payload.get('error'):
+                raise ValueError(payload.get('error') or '供应商安装已取消')
+            result = {'ok': True, 'value': self._deployment.finish(identifier, deployment)}
+        except Exception as error:
+            result = self._completion_error(error)
+        self._finish_operation(name, result)
+
+    def _finish_operation(self, name, result):
+        active = self.activeAsset
+        self._pending = None
+        value = result['value']
+        self._error = value.get('message', '') if result['ok'] else str(value)
+        _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
+        if self._download_active:
+            if self._error:
+                self._download_failed[self._download_active] = self._error
+            self._download_active = ''
+            self._download_progress.clear()
+            self.downloadsChanged.emit()
+        if active and self._error:
+            self.b.toast.emit(self._error)
+        self.changed.emit()
+        self.operationFinished.emit(name, result)
+        QTimer.singleShot(0, self._start_next_download)
+
+    @Slot()
+    def _start_next_download(self):
+        if self._pending or self.b._closing:
+            return
+        while self._download_queue:
+            identifier = next(iter(self._download_queue))
+            operation = self._download_queue.pop(identifier)
+            self.downloadsChanged.emit()
+            try:
+                self.enqueue(operation, identifier)
+                return
+            except (ValueError, OSError) as error:
+                self._download_failed[identifier] = self._error = str(error)
+                self.downloadsChanged.emit()
+                self.changed.emit()
+        if self._refresh_again:
+            self._refresh_again = False
+            self.refresh()

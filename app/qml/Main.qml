@@ -7,6 +7,7 @@ import QtQuick.Window
 ApplicationWindow {
     id: window
     objectName: "mainWindow"
+    readonly property bool paneResizing: sidebarResizeHandle.resizing || webResizeHandle.resizing
     readonly property var appWindow: window
     readonly property real chatWallpaperAspect: Math.max(1, chatPage.width - (page === "chat" ? 0 : webPane.animatedWidth)) / Math.max(1, chatPage.height)
     property bool wallpaperDialogVisible: false
@@ -23,6 +24,8 @@ ApplicationWindow {
     title: "Umeko"
     font.family: Theme.fontFamily
     color: Theme.bg
+    readonly property bool macChromeLayout: Qt.platform.os === "osx"
+    readonly property int titleBarHeight: Math.max(38, Theme.control(38))
     flags: Qt.Window | Qt.FramelessWindowHint
     // Formula images follow the reply text colour, font and screen scale.
     readonly property var mathStyle: [String(Theme.ink), Theme.fontFamily, Theme.font(13), Screen.devicePixelRatio]
@@ -106,6 +109,10 @@ ApplicationWindow {
             else petReminderWindowLoader.active=true
         }
         function onRestoreRequested() { window.showNormal();window.raise();window.requestActivate() }
+        function onAssistantSettingsRequested() {
+            onRestoreRequested()
+            backend.desktopPlugins.openPetAssistantSettings()
+        }
         function onSettingsRequested() {
             window.showNormal();window.raise();window.requestActivate()
             window.settingsTab=3;window.page="settings"
@@ -116,8 +123,10 @@ ApplicationWindow {
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
+    signal cancelSessionDrag()
     property var draggedSession: null
-    property point sessionDragPoint: Qt.point(0, 0)
+    property rect sidebarDragRect: Qt.rect(0, 0, 0, 0)
+    property color sessionDragColor: "transparent"
     // Dragging a sidebar project folder reorders it instead of starting a
     // session transfer, so it uses plain pointer tracking and one write on drop.
     property string draggingProjectId: ""
@@ -174,9 +183,10 @@ ApplicationWindow {
     property string pendingSidebarTitle: ""
     property int sidebarToken: 0
     property bool sidebarPrepared: false
+    property var pendingSidebarProject: null
     readonly property bool sidebarSwitching: pendingSidebarId.length > 0
     function cancelSidebarSelection() {
-        sidebarToken++; pendingSidebarId = ""
+        sidebarToken++; pendingSidebarId = ""; pendingSidebarProject = null
         backend.sessionPreview.cancel(); chatCover.cancel()
     }
     function inviteDraggedSession(identifier) {
@@ -204,9 +214,14 @@ ApplicationWindow {
             backend.cowork.openDraft(row.instanceId)
             return
         }
-        if (row.selected && !sidebarSwitching && (row.kind === "session" || !backend.activeSession)) { window.page = "chat"; return }
+        if (row.selected && !sidebarSwitching && (row.kind === "session" || !backend.activeSession)) {
+            if (row.kind === "project" && !backend.openProject(row.id)) showProjectRecovery(row, false)
+            else window.page = "chat"
+            return
+        }
         backend.sessionPreview.cancel(); sidebarToken++
         pendingSidebarKind = row.kind; pendingSidebarTitle = row.title; pendingSidebarId = row.id
+        pendingSidebarProject = row.kind === "project" ? row : null
         sidebarPrepared = false
         window.page = "chat"
         // Warm panes already contain their controls and text layouts.
@@ -225,11 +240,16 @@ ApplicationWindow {
     function commitSidebarSelection() {
         if (!sidebarSwitching || !sidebarPrepared) return
         const token = sidebarToken
-        let ok = true
-        if (pendingSidebarKind === "project") backend.openProject(pendingSidebarId)
-        else ok = backend.sessionPreview.activate(token)
+        const project = pendingSidebarProject
+        const ok = project ? backend.openProject(pendingSidebarId) : backend.sessionPreview.activate(token)
         if (token !== sidebarToken) return
         pendingSidebarId = ""
+        pendingSidebarProject = null
+        if (!ok && project) {
+            chatCover.cancel()
+            showProjectRecovery(project, false)
+            return
+        }
         if (!ok) { window.notification = I18n.t("暂时无法打开所选聊天，请重试"); toastTimer.restart() }
         // A retained conversation was never covered; it appears directly.
         if (chatCover.loading) chatCover.contentReady()
@@ -240,9 +260,10 @@ ApplicationWindow {
             if (token !== window.sidebarToken || !window.sidebarSwitching) return
             if (ok) {
                 window.sidebarPrepared = true
-                // Let the prepared result finish notifying its listeners
-                // before activation changes the current conversation.
-                Qt.callLater(window.commitSidebarSelection)
+                // Cached panes are already warm and have no cover; commit right
+                // away instead of waiting for another render tick under basic loop.
+                if (!chatCover.loading) window.commitSidebarSelection()
+                else Qt.callLater(window.commitSidebarSelection)
             }
             else { window.pendingSidebarId = ""; chatCover.contentReady() }
         }
@@ -361,7 +382,24 @@ ApplicationWindow {
             workspacePicker.openForConversation()
         }
     }
-    function startProjectChat(row) { cancelSidebarSelection(); backend.openProject(row.id); backend.newSession(); if (row.collapsed) backend.toggleProject(row.id); page = "chat"; composer.focusInput() }
+    function startProjectChat(row) {
+        cancelSidebarSelection()
+        if (backend.openProject(row.id, true)) showOpenedProject(true)
+        else showProjectRecovery(row, true)
+    }
+    function showProjectRecovery(row, newSession) {
+        if (row.isRemote) {
+            window.notification = I18n.t("工作目录不存在")
+            toastTimer.restart()
+        } else {
+            sidebarMenus.recoverProject(row, newSession)
+        }
+    }
+    function showOpenedProject(newSession) {
+        searchVisible = false
+        page = "chat"
+        if (newSession) Qt.callLater(composer.focusInput)
+    }
     function focusChatInput() {
         if (window.visibility === Window.Minimized) window.showNormal()
         window.raise(); window.requestActivate(); composer.focusInput(); dropFocusTimer.restart()
@@ -422,10 +460,13 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !imageViewer.visible
         onActivated: {
-            if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
+            if (window.draggingProjectId) window.endProjectDrag()
+            else if (window.draggedSession) window.cancelSessionDrag()
+            else if (composer.backgroundJobDetailsVisible) composer.closeBackgroundJobDetails()
             else if (window.searchVisible) window.closeConversationSearch(false)
             else if (window.page === "settings") window.page = "chat"
-            else modelPopup.close()
+            else if (modelPopup.visible) modelPopup.close()
+            else if (chatSelection.selectionFocused && chatSelection.hasSelection) chatSelection.clear()
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
@@ -492,6 +533,7 @@ ApplicationWindow {
         id: workspacePicker
         allowRemote: backend.desktopSettings.remoteWorkspaceEnabled === true
         onBrowseLocalRequested: folderDialog.open()
+        onProjectSessionRequested: row => window.startProjectChat(row)
         onWorkspaceSelected: {
             window.searchVisible = false
             window.page = "chat"
@@ -504,9 +546,147 @@ ApplicationWindow {
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
 
+    Item {
+        id: header
+        objectName: "windowTopBar"
+        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+        height: window.titleBarHeight
+        z: 20
+
+        Rectangle { anchors.fill: parent; color: Theme.bg }
+        Rectangle {
+            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+            width: sidebar.width; visible: width > 0.5; color: Theme.sidebar
+            Rectangle { width: 1; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; color: Theme.line }
+        }
+        Rectangle {
+            x: window.macChromeLayout ? sidebar.width : 0
+            width: Math.max(0, parent.width - x)
+            anchors.bottom: parent.bottom
+            height: 1; color: Theme.line; opacity: 0.7
+        }
+        TitleBarDrag { objectName: "mainTitleDrag"; anchors.fill: parent; enabled: !chatSelection.dragging; targetWindow: window }
+
+        MacTrafficLights {
+            id: macTrafficLights
+            objectName: "macTrafficLights"
+            visible: window.macChromeLayout
+            x: 14
+            anchors.verticalCenter: parent.verticalCenter
+            activeWindow: window.active
+            maximized: window.visibility === Window.FullScreen
+            onCloseClicked: window.close()
+            onMinimizeClicked: window.showMinimized()
+            onMaximizeClicked: window.visibility === Window.FullScreen ? window.showNormal() : window.showFullScreen()
+        }
+
+        ActionButton {
+            id: sidebarToggle; objectName: "toggleSidebarButton"; glyph: "layout"; quiet: true
+            x: window.macChromeLayout ? macTrafficLights.x + macTrafficLights.implicitWidth + 14 : 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: Theme.control(28); height: Theme.control(28)
+            hint: window.sidebarCollapsed ? I18n.t("展开侧栏（Ctrl+B）") : I18n.t("收起侧栏（Ctrl+B）")
+            Accessible.name: window.sidebarCollapsed ? I18n.t("展开侧栏") : I18n.t("收起侧栏")
+            property real collapseHint: 0
+            function flashCollapseHint() { collapseHintPulse.restart() }
+            function stopCollapseHint() { collapseHintPulse.stop(); collapseHint = 0 }
+            background: Rectangle {
+                radius: 8
+                color: sidebarToggle.interactionHovered ? Theme.hover : Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.16)
+                border.color: Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.55)
+            }
+            SequentialAnimation {
+                id: collapseHintPulse; objectName: "sidebarCollapseHintPulse"; loops: 2
+                NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 0; to: 1; duration: 180; easing.type: Easing.InOutSine }
+                NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 1; to: 0; duration: 260; easing.type: Easing.InOutSine }
+                onStopped: sidebarToggle.collapseHint = 0
+            }
+            onClicked: window.toggleSidebar()
+        }
+
+        Row {
+            id: headerTitleRow
+            x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 16)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            Text {
+                id: headerSectionTitle
+                font.family: Theme.fontFamily
+                text: window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
+                color: coworkHeaderOverview.containsMouse && coworkHeaderOverview.enabled ? Theme.ink : Theme.muted
+                font.pixelSize: Theme.font(11, visible)
+                anchors.verticalCenter: parent.verticalCenter
+                MouseArea {
+                    id: coworkHeaderOverview
+                    objectName: "coworkHeaderOverview"
+                    anchors.fill: parent; anchors.margins: -6
+                    enabled: window.page === "chat" && backend.cowork.active && !window.coworkEmpty
+                    hoverEnabled: enabled
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: window.startChat()
+                }
+            }
+            Rectangle {
+                id: coworkHeaderBadge
+                objectName: "coworkHeaderExperimentalBadge"
+                visible: window.page === "chat" && backend.cowork.active
+                anchors.verticalCenter: parent.verticalCenter; width: modeBadge.implicitWidth + 12
+                height: modeBadge.implicitHeight + 5; radius: 4; color: Theme.accentBg
+                Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
+            }
+            Text {
+                id: headerTitleDivider
+                visible: window.page !== "chat" || !window.coworkEmpty
+                font.family: Theme.fontFamily; text: "/"; color: Theme.line
+                font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                objectName: "workspacePageTitle"
+                visible: window.page !== "chat" || !window.coworkEmpty
+                font.family: Theme.fontFamily
+                text: {
+                    if (window.groupPageOpen)
+                        return (backend.language === "en" ? "Group chat" : "群聊")
+                            + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
+                    if (window.page !== "chat")
+                        return [I18n.t("账号与供应商"), I18n.t("API 代理服务"), I18n.t("API 代理服务"), "Agent", "Agent", I18n.t("外观"), I18n.t("关于"), I18n.t("Umeko 插件管理")][window.settingsTab]
+                    const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
+                    return title || I18n.t("新会话")
+                }
+                color: Theme.ink; font.pixelSize: Theme.font(11, visible)
+                readonly property real rightEdge: subagentIndicator.visible ? subagentIndicator.x - 16
+                                                : windowControls.visible ? windowControls.x - 16
+                                                : header.width - 16
+                readonly property real prefixWidth: headerSectionTitle.implicitWidth
+                                                  + (coworkHeaderBadge.visible ? coworkHeaderBadge.width + headerTitleRow.spacing : 0)
+                                                  + headerTitleDivider.implicitWidth + headerTitleRow.spacing * 2
+                width: Math.max(80, Math.min(320, rightEdge - headerTitleRow.x - prefixWidth))
+                elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+
+        Row {
+            id: windowControls
+            visible: !window.macChromeLayout
+            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+            spacing: 0
+            WindowControlButton { objectName: "minimizeWindowButton"; operation: "minimize"; width: 46; height: parent.height; hint: I18n.t("最小化"); onClicked: window.showMinimized() }
+            WindowControlButton { objectName: "maximizeWindowButton"; operation: "maximize"; width: 46; height: parent.height; maximized: window.visibility === Window.Maximized; hint: I18n.t("最大化"); onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
+            WindowControlButton { objectName: "closeToTrayButton"; operation: "close"; width: 46; height: parent.height; hint: I18n.t("收起到托盘"); onClicked: window.close() }
+        }
+        SubagentIndicator {
+            id: subagentIndicator
+            anchors.right: windowControls.visible ? windowControls.left : parent.right
+            anchors.rightMargin: windowControls.visible ? 10 : 14
+            anchors.verticalCenter: parent.verticalCenter
+            visible: window.page === "chat" && backend.subagents.activeCount > 0
+        }
+    }
+
     PidMotion {
         id: sidebarWidthMotion; objectName: "sidebarWidthMotion"
-        targetRect: Qt.rect(0, 0, (sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : window.sidebarLayoutCollapsed ? 0 : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth)) + 1, 1)
+        targetRect: Qt.rect(0, 0, (window.sidebarLayoutCollapsed ? 0 : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth)) + 1, 1)
         onMovingChanged: if (!moving) window.showSidebarCollapseHint()
     }
     Connections {
@@ -521,7 +701,7 @@ ApplicationWindow {
         id: sidebar; objectName: "sidebar"
         width: sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.max(0, sidebarWidthMotion.value.width - 1)
         visible: width > 0.5; clip: true
-        anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.top: header.bottom; anchors.bottom: parent.bottom
         color: Theme.sidebar
         // Only reveal the list scroll bar while the pointer is in the panel.
         HoverHandler { id: sidebarHover; objectName: "sidebarHover" }
@@ -534,11 +714,10 @@ ApplicationWindow {
             width: Math.max(window.sidebarMinimumWidth, sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth))
             anchors.top: parent.top; anchors.bottom: parent.bottom
             enabled: (!window.sidebarCollapsed || window.searchVisible) && !sidebarWidthMotion.moving
-            TitleBarDrag { objectName: "sidebarTitleDrag"; width: parent.width; height: 20; enabled: !chatSelection.dragging; targetWindow: window }
             Item { anchors.fill: parent; visible: !window.searchVisible
             Row {
                 id: sidebarActions
-                x: 16; y: 24; width: parent.width - 32; height: Math.min(Theme.control(42), 58); spacing: 8
+                x: 16; y: 10; width: parent.width - 32; height: Math.min(Theme.control(40), 54); spacing: 8
                 ActionButton {
                     id: newChatAction
                     objectName: "newChatButton"
@@ -565,7 +744,7 @@ ApplicationWindow {
             }
             RowLayout {
                 id: sidebarSectionHeader
-                x: 16; y: sidebarActions.y + sidebarActions.height + 21; width: parent.width - 32
+                x: 16; y: sidebarActions.y + sidebarActions.height + 16; width: parent.width - 32
                 height: sidebarContent.headerActionSize; spacing: 5
                 Text {
                     objectName: "sidebarSectionLabel"
@@ -641,6 +820,7 @@ ApplicationWindow {
                 // buffer; grow it so the row keeps ownership of the pointer.
                 cacheBuffer: window.draggingProjectId ? Math.min(4000, 320 + Math.abs(window.projectDragStartScroll - contentY)) : 320
                 readonly property int selectedRow: sidebarRows.findIndex(row => window.sidebarSwitching ? row.id === window.pendingSidebarId && row.kind === window.pendingSidebarKind : row.selected && (row.kind === "session" || row.kind === "coworkDraft" || row.kind === "project" && !backend.activeSession))
+                readonly property string selectedRowId: sidebarRows[selectedRow]?.id || ""
                 function rowHeight(row) {
                     if (row.kind === "project") return Math.max(38, sidebarContent.rowActionSize + 4)
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
@@ -668,12 +848,9 @@ ApplicationWindow {
                         for (let i = 0; i < index; ++i) top += sessionList.rowHeight(rows[i]) + sessionList.spacing
                         const rowHeight = sessionList.rowHeight(rows[index])
                         sidebarHeightMotion.targetRect = Qt.rect(0, 0, 1, rowHeight)
-                        if (positioned) sidebarMotion.moveTo(top)
-                        else {
-                            sidebarMotion.snapTo(top)
-                            sidebarHeightMotion.snap()
-                            positioned = true
-                        }
+                        sidebarMotion.snapTo(top)
+                        sidebarHeightMotion.snap()
+                        positioned = true
                     }
                     function scheduleTarget() { Qt.callLater(updateTarget) }
                     Component.onCompleted: scheduleTarget()
@@ -687,7 +864,9 @@ ApplicationWindow {
                         function onRowActionSizeChanged() { sidebarHighlight.scheduleTarget() }
                     }
                     width: sessionList.width; height: sidebarHeightMotion.value.height
-                    radius: 7; color: Theme.surface; visible: positioned && sessionList.selectedRow >= 0 && window.page === "chat"; z: -1
+                    radius: 7; color: Theme.surface
+                    visible: positioned && sessionList.selectedRow >= 0 && sessionList.selectedRowId !== window.draggedSession?.id && window.page === "chat"
+                    z: -1
                     PidYAnimator { id: sidebarMotion; objectName: "sidebarPidMotion"; target: sidebarHighlight }
                     PidMotion { id: sidebarHeightMotion; targetRect: Qt.rect(0, 0, 1, 34) }
                 }
@@ -705,8 +884,80 @@ ApplicationWindow {
                     readonly property real pinWidth: sidebarPin.visible ? sidebarPin.width + 8 : 0
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
-                    opacity: reordering ? 0.55 : 1
-                    Rectangle { anchors.fill: parent; radius: 7; color: backend.cowork.active && modelData.selected ? Theme.accentBg : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg : rowMouse.containsMouse && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent" }
+                    Item {
+                        id: rowVisual
+                        objectName: "sidebarRowVisual_" + modelData.id
+                        readonly property bool lifted: sidebarItem.reordering || modelData.kind === "session" && window.draggedSession?.id === modelData.id
+                        parent: lifted ? sidebarDragPreview : sidebarItem
+                        anchors.fill: parent
+                        Rectangle {
+                            id: rowBackground
+                            anchors.fill: parent
+                            radius: 7
+                            border.width: rowVisual.lifted ? 1 : 0
+                            border.color: Theme.line
+                            color: sidebarItem.reordering ? Theme.sidebar
+                                 : rowVisual.lifted ? window.sessionDragColor
+                                 : backend.cowork.active && modelData.selected ? Theme.accentBg
+                                 : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg
+                                 : rowMouse.containsMouse && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
+                        }
+                        Glyph {
+                            id: sidebarRowGlyph; objectName: "sidebarGlyph_" + modelData.id
+                            visible: sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork
+                            name: modelData.glyph || (modelData.cowork ? "chat" : "folder")
+                            x: 15; anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(Theme.icon(16), 24); height: width
+                        }
+                        Text {
+                            id: sidebarRowTitle; objectName: "sidebarTitle_" + modelData.id
+                            font.family: Theme.fontFamily
+                            x: modelData.kind === "label" ? 17
+                               : Math.max(sidebarItem.coworkType ? 40 : modelData.cowork ? 48 : 42,
+                                          sidebarRowGlyph.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6 : 0)
+                            width: Math.max(0, parent.width - x - sidebarItem.pinWidth
+                                - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
+                                    : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20 : 16))
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: modelData.studyLabel ? Theme.control(7) : 0
+                            text: modelData.kind === "label" ? I18n.t(modelData.title) : modelData.cowork && !backend.showArchived && !window.coworkRoleGroups ? modelData.title : modelData.displayTitle || modelData.title
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.font(modelData.kind === "label" ? 10 : 11, visible)
+                            font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
+                            color: modelData.kind === "label" ? Theme.muted : Theme.ink
+                        }
+                        Text {
+                            visible: !!modelData.studyLabel
+                            anchors.left: sidebarRowTitle.left; anchors.right: sidebarRowTitle.right
+                            anchors.bottom: sidebarRowTitle.top; anchors.bottomMargin: 2
+                            text: modelData.studyLabel || ""; elide: Text.ElideRight; textFormat: Text.PlainText
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                            color: Theme.muted
+                        }
+                        TaskStatus {
+                            id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
+                            anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                            compact: true
+                            boldIcons: true
+                            iconOnly: (state === "finished" || state === "stopped" || failed)
+                                      || sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + fullWidth + 20 > sidebarItem.width
+                            status: ({state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : ""})
+                            unread: modelData.unread === true && !modelData.running
+                        }
+                        Glyph {
+                            id: sidebarPin
+                            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                            anchors.rightMargin: sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 4
+                                                 : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 10
+                            width: Math.min(Theme.icon(14), 20); height: width
+                            name: "pin"; sourceName: "pin-solid"
+                            opacity: 0.65
+                            visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowVisual.lifted && !rowMouse.containsMouse
+                        }
+                    }
+                    Component.onDestruction: {
+                        if (modelData?.kind === "session" && window.draggedSession?.id === modelData.id) window.draggedSession = null
+                    }
                     Item {
                         id: dragProxy
                         width: 1; height: 1
@@ -723,6 +974,15 @@ ApplicationWindow {
                         cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         acceptedButtons: sidebarItem.coworkType ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
+                        Connections {
+                            target: window
+                            function onCancelSessionDrag() {
+                                if (!rowMouse.draggingSession) return
+                                dragProxy.Drag.cancel()
+                                window.draggedSession = null
+                                rowMouse.dragRow = null
+                            }
+                        }
                         property var dragRow: null
                         property point pressPoint: Qt.point(0, 0)
                         property bool draggingSession: false
@@ -745,10 +1005,14 @@ ApplicationWindow {
                             }
                             if (modelData.kind !== "session") return
                             backend.sessionPreview.prefetch(modelData.id)
-                            if (modelData.draggable && !backend.cowork.active && !backend.sessionFiles.busy) {
+                            if ((modelData.draggable || (modelData.projectId && !backend.showArchived)) && !backend.cowork.active && !backend.sessionFiles.busy) {
                                 dragRow = modelData
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                             }
+                        }
+                        function positionPreview(mouse) {
+                            const topLeft = mapToItem(window.contentItem, mouse.x - pressPoint.x, mouse.y - pressPoint.y)
+                            window.sidebarDragRect = Qt.rect(topLeft.x, topLeft.y, sidebarItem.width, sidebarItem.height)
                         }
                         onPositionChanged: mouse => {
                             // Once a folder drag is active it keeps tracking even if
@@ -763,7 +1027,10 @@ ApplicationWindow {
                                 window.projectDragStartScroll = sessionList.contentY
                             }
                             if (draggingProject) {
-                                if (window.draggingProjectId) window.updateProjectDrag(mapToItem(sessionList, mouse.x, mouse.y).y)
+                                if (window.draggingProjectId) {
+                                    positionPreview(mouse)
+                                    window.updateProjectDrag(mapToItem(sessionList, mouse.x, mouse.y).y)
+                                }
                                 return
                             }
                             if (!dragRow || !(pressedButtons & Qt.LeftButton)) return
@@ -771,9 +1038,11 @@ ApplicationWindow {
                                 return
                             dragProxy.x = mouse.x
                             dragProxy.y = mouse.y
-                            window.sessionDragPoint = mapToItem(window.contentItem, mouse.x, mouse.y)
+                            positionPreview(mouse)
                             if (!draggingSession) {
                                 draggingSession = true
+                                window.sessionDragColor = sessionList.selectedRowId === modelData.id && window.page === "chat"
+                                    ? Theme.surface : (rowBackground.color.a > 0 ? rowBackground.color : Theme.sidebar)
                                 window.draggedSession = dragRow
                                 dragProxy.Drag.start()
                             }
@@ -788,7 +1057,7 @@ ApplicationWindow {
                                     && point.y > -16 && point.y < sessionList.height + 16)
                                 return
                             }
-                            if (!draggingSession || mouse.button !== Qt.LeftButton) return
+                            if (!draggingSession || !dragRow || mouse.button !== Qt.LeftButton) return
                             const point = mapToItem(window.contentItem, mouse.x, mouse.y)
                             if (window.contentItem.contains(point)) {
                                 dragProxy.x = mouse.x
@@ -820,57 +1089,9 @@ ApplicationWindow {
                             window.selectSidebar(modelData)
                         }
                     }
-                    Glyph {
-                        id: sidebarRowGlyph; objectName: "sidebarGlyph_" + modelData.id
-                        visible: sidebarItem.coworkType || sidebarItem.project && !modelData.cowork || !!modelData.cowork
-                        name: modelData.glyph || (modelData.cowork ? "chat" : "folder")
-                        x: 15; anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(Theme.icon(16), 24); height: width
-                    }
-                    Text {
-                        id: sidebarRowTitle; objectName: "sidebarTitle_" + modelData.id
-                        font.family: Theme.fontFamily
-                        x: modelData.kind === "label" ? 17
-                           : Math.max(sidebarItem.coworkType ? 40 : modelData.cowork ? 48 : 42,
-                                      sidebarRowGlyph.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6 : 0)
-                        width: Math.max(0, parent.width - x - sidebarItem.pinWidth
-                            - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
-                                : sidebarStatus.visible ? sidebarStatus.implicitWidth + 20 : 16))
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.verticalCenterOffset: modelData.studyLabel ? Theme.control(7) : 0
-                        text: modelData.kind === "label" ? I18n.t(modelData.title) : modelData.cowork && !backend.showArchived && !window.coworkRoleGroups ? modelData.title : modelData.displayTitle || modelData.title
-                        elide: Text.ElideRight
-                        font.pixelSize: Theme.font(modelData.kind === "label" ? 10 : 11, visible)
-                        font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
-                        color: modelData.kind === "label" ? Theme.muted : Theme.ink
-                    }
-                    Text {
-                        visible: !!modelData.studyLabel
-                        anchors.left: sidebarRowTitle.left; anchors.right: sidebarRowTitle.right
-                        anchors.bottom: sidebarRowTitle.top; anchors.bottomMargin: 2
-                        text: modelData.studyLabel || ""; elide: Text.ElideRight; textFormat: Text.PlainText
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
-                        color: Theme.muted
-                    }
-                    TaskStatus {
-                        id: sidebarStatus; objectName: "sessionStatus_" + modelData.id
-                        anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
-                        compact: true
-                        iconOnly: sidebarRowTitle.x + sidebarRowTitle.font.pixelSize * 4 + sidebarItem.pinWidth + fullWidth + 20 > sidebarItem.width
-                        status: ({state: modelData.kind === "session" ? (modelData.running ? (modelData.outcome === "stopping" ? "stopping" : "running") : modelData.outcome || "") : ""})
-                        unread: modelData.unread === true && !modelData.running
-                    }
-                    Glyph {
-                        id: sidebarPin
-                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        anchors.rightMargin: sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 4
-                                             : sidebarStatus.visible ? sidebarStatus.implicitWidth + 17 : 11
-                        width: Math.min(Theme.icon(12), 18); height: width
-                        name: "pin"; visible: modelData.pinned === true && !modelData.running && !modelData.unread && !rowMouse.containsMouse
-                    }
                     Accessible.role: Accessible.Button
                     Accessible.name: (modelData.studyLabel ? modelData.studyLabel + " · " : "") + (modelData.displayTitle || modelData.title) + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
-                    ActionButton { objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
+                    ActionButton { parent: sidebarItem.reordering ? rowVisual : sidebarItem; objectName: "newProjectSession_" + modelData.id; anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter; width: sidebarContent.rowActionSize; height: width; quiet: true; glyph: "plus"; visible: sidebarItem.project && !backend.showArchived; hint: I18n.t("新增会话"); onClicked: window.startProjectChat(modelData) }
                     Loader {
                         active: sidebarItem.coworkType && !backend.showArchived
                         anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
@@ -901,6 +1122,7 @@ ApplicationWindow {
                         sourceComponent: HoverTip { active: true; text: modelData.path || "" }
                     }
                     ActionButton {
+                        parent: sidebarItem.reordering ? rowVisual : sidebarItem
                         objectName: sidebarItem.coworkType ? "toggleCoworkType_" + modelData.typeId : "toggleProject_" + modelData.id
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width; quiet: true
@@ -913,13 +1135,22 @@ ApplicationWindow {
                     }
                 }
                 Rectangle {
+                    parent: sessionList.contentItem
+                    visible: projectDrop.insertionY >= 0
+                    x: 22; width: Math.max(0, sessionList.width - 30)
+                    y: projectDrop.insertionY - 1
+                    height: 2; radius: 1; color: Theme.accent; z: 2
+                }
+                Rectangle {
                     id: projectDropIndicator
                     objectName: "projectDropIndicator"
-                    parent: sessionList.contentItem
-                    visible: window.draggingProjectId.length > 0 && window.projectDropLine >= 0
-                    x: 8; width: Math.max(0, sessionList.width - 16)
-                    y: Math.max(0, window.projectDropLine - 1)
-                    height: 2; radius: 1; color: Theme.accent; z: 2
+                    parent: window.contentItem
+                    readonly property real viewportY: Math.max(0, window.projectDropLine - 1) - sessionList.contentY
+                    visible: !!window.draggingProjectId && window.projectDropLine >= 0
+                             && viewportY >= -1 && viewportY < sessionList.height
+                    readonly property point origin: sessionList.mapToItem(parent, 8, viewportY)
+                    x: origin.x; y: origin.y; width: Math.max(0, sessionList.width - 16)
+                    height: 2; radius: 1; color: Theme.accent; z: sidebarDragPreview.z + 1
                 }
             }
             Timer {
@@ -1033,12 +1264,13 @@ ApplicationWindow {
 
     MouseArea {
         id: sidebarResizeHandle; objectName: "sidebarResizeHandle"
-        x: sidebar.width - width / 2; y: 5; width: 22; height: window.height - 10; z: 40
+        x: sidebar.width - width / 2; y: header.height; width: 22; height: window.height - header.height - 5; z: 40
         // A PID target change must not hide the active handle and cancel its grab.
         visible: resizing || !window.sidebarCollapsed && !sidebarWidthMotion.moving; enabled: !chatSelection.dragging
         cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
         readonly property bool resizing: sidebarGesture.active
         readonly property real dragWidth: sidebarGesture.dragWidth
+        property real webWidthAtPress: 0
         PanelResizeGesture {
             id: sidebarGesture
             minimumWidth: window.sidebarMinimumWidth; maximumWidth: window.sidebarMaximumWidth
@@ -1046,26 +1278,35 @@ ApplicationWindow {
         }
         function finishResize(collapse) {
             if (!resizing) return
+            const releasedWidth = sidebarGesture.dragWidth
+            const settled = sidebarGesture.settledWidth
             if (collapse) {
                 // Preserve the last committed width for the next expansion.
+                sidebarWidthMotion.snapTo(Qt.rect(0, 0, releasedWidth + 1, 1))
                 window.sidebarCollapseHintPending = true
                 window.sidebarCollapsed = true
+                sidebarGesture.end()
+                if (releasedWidth >= 0.5) sidebarWidthMotion.moving = true
             } else {
-                window.sidebarPreferredWidth = sidebarGesture.settledWidth
+                const rebound = Math.abs(releasedWidth - settled) >= 0.5
+                if (rebound) sidebarWidthMotion.snapTo(Qt.rect(0, 0, releasedWidth + 1, 1))
+                window.sidebarPreferredWidth = settled
+                sidebarGesture.end()
+                if (rebound) sidebarWidthMotion.moving = true
+                else sidebarWidthMotion.snap()
             }
-            sidebarGesture.end()
             window.saveSidebarLayout()
             window.showSidebarCollapseHint()
         }
         onPressed: mouse => {
+            webWidthAtPress = webPane.opened ? webPane.width : 0
             sidebarGesture.begin(mapToItem(window.contentItem, mouse.x, mouse.y).x, sidebar.width)
             window.sidebarCollapseHintPending = false; sidebarToggle.stopCollapseHint()
-            sidebarWidthMotion.snap()
+            sidebarWidthMotion.snapTo(Qt.rect(0, 0, sidebar.width + 1, 1))
         }
         onPositionChanged: mouse => {
             if (!pressed || !resizing) return
             sidebarGesture.move(mapToItem(window.contentItem, mouse.x, mouse.y).x)
-            sidebarWidthMotion.snap()
         }
         onReleased: finishResize(sidebarGesture.collapseReady)
         onCanceled: finishResize(false)
@@ -1075,85 +1316,11 @@ ApplicationWindow {
     Item {
         id: mainArea; objectName: "mainArea"
         TapHandler { acceptedButtons: Qt.LeftButton; onPressedChanged: if (pressed && window.searchVisible) window.closeConversationSearch(false) }
-        anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-        Item {
-            id: header; height: 72; width: parent.width
-            TitleBarDrag { objectName: "mainTitleDrag"; anchors.fill: parent; enabled: !chatSelection.dragging; targetWindow: window }
-            Row { x: 20; anchors.verticalCenter: parent.verticalCenter; spacing: 10
-                ActionButton {
-                    id: sidebarToggle; objectName: "toggleSidebarButton"; glyph: "layout"; quiet: true
-                    width: Theme.control(30); height: Theme.control(30)
-                    hint: window.sidebarCollapsed ? I18n.t("展开侧栏（Ctrl+B）") : I18n.t("收起侧栏（Ctrl+B）")
-                    Accessible.name: window.sidebarCollapsed ? I18n.t("展开侧栏") : I18n.t("收起侧栏")
-                    property real collapseHint: 0
-                    function flashCollapseHint() { collapseHintPulse.restart() }
-                    function stopCollapseHint() { collapseHintPulse.stop(); collapseHint = 0 }
-                    background: Rectangle {
-                        radius: 8
-                        color: sidebarToggle.interactionHovered ? Theme.hover : Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.16)
-                        border.color: Qt.alpha(Theme.accent, sidebarToggle.collapseHint * 0.55)
-                    }
-                    SequentialAnimation {
-                        id: collapseHintPulse; objectName: "sidebarCollapseHintPulse"; loops: 2
-                        NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 0; to: 1; duration: 180; easing.type: Easing.InOutSine }
-                        NumberAnimation { target: sidebarToggle; property: "collapseHint"; from: 1; to: 0; duration: 260; easing.type: Easing.InOutSine }
-                        onStopped: sidebarToggle.collapseHint = 0
-                    }
-                    onClicked: window.toggleSidebar()
-                }
-                Text {
-                    font.family: Theme.fontFamily
-                    text: window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
-                    color: coworkHeaderOverview.containsMouse && coworkHeaderOverview.enabled ? Theme.ink : Theme.muted
-                    font.pixelSize: Theme.font(11, visible)
-                    anchors.verticalCenter: parent.verticalCenter
-                    MouseArea {
-                        id: coworkHeaderOverview
-                        objectName: "coworkHeaderOverview"
-                        anchors.fill: parent; anchors.margins: -6
-                        enabled: window.page === "chat" && backend.cowork.active && !window.coworkEmpty
-                        hoverEnabled: enabled
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: window.startChat()
-                    }
-                }
-                Rectangle {
-                    objectName: "coworkHeaderExperimentalBadge"
-                    visible: window.page === "chat" && backend.cowork.active
-                    anchors.verticalCenter: parent.verticalCenter; width: modeBadge.implicitWidth + 12
-                    height: modeBadge.implicitHeight + 5; radius: 4; color: Theme.accentBg
-                    Text { id: modeBadge; anchors.centerIn: parent; text: I18n.t("实验版"); color: Theme.muted
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(9, visible) }
-                }
-                Text { visible: window.page !== "chat" || !window.coworkEmpty; font.family: Theme.fontFamily; text: "/"; color: Theme.line; font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter }
-                Text {
-                    objectName: "workspacePageTitle"
-                    visible: window.page !== "chat" || !window.coworkEmpty
-                    font.family: Theme.fontFamily
-                    text: {
-                        if (window.groupPageOpen)
-                            return (backend.language === "en" ? "Group chat" : "群聊")
-                                + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
-                        if (window.page !== "chat")
-                            return [I18n.t("账号与供应商"), I18n.t("API 代理服务"), I18n.t("API 代理服务"), "Agent", "Agent", I18n.t("外观"), I18n.t("关于"), I18n.t("Umeko 插件管理")][window.settingsTab]
-                        const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
-                        return title || I18n.t("新会话")
-                    }
-                    color: Theme.ink; font.pixelSize: Theme.font(11, visible)
-                    width: 225; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-            Row { id: windowControls; anchors.right: parent.right; anchors.rightMargin: 14; anchors.top: parent.top; anchors.topMargin: 18; spacing: 2
-                WindowControlButton { objectName:"minimizeWindowButton";operation:"minimize"; hint: I18n.t("最小化"); onClicked: window.showMinimized() }
-                WindowControlButton { objectName:"maximizeWindowButton";operation:"maximize";maximized:window.visibility===Window.Maximized; hint: I18n.t("最大化"); onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized() }
-                WindowControlButton { objectName:"closeToTrayButton";operation:"close"; hint: I18n.t("收起到托盘"); onClicked: window.close() }
-            }
-            SubagentIndicator { id: subagentIndicator; anchors.right: windowControls.left; anchors.rightMargin: 13; anchors.verticalCenter: windowControls.verticalCenter; visible: window.page === "chat" && backend.subagents.activeCount > 0 }
-        }
+        anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
 
         Loader {
             id: coworkHomeLoader
-            anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
+            anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
             active: window.page === "chat" && window.coworkEmpty
             visible: active
             sourceComponent: CoworkOverview {
@@ -1169,7 +1336,7 @@ ApplicationWindow {
         }
 
         Item {
-            id: chatPage; objectName: "chatPage"; anchors.top: header.bottom; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0)
+            id: chatPage; objectName: "chatPage"; anchors.top: parent.top; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0)
             readonly property Item chatFooter: backend.historyOnly ? archiveNotice : composer
             visible: window.page === "chat" && !window.coworkEmpty
             opacity: visible ? 1 : 0
@@ -1219,7 +1386,7 @@ ApplicationWindow {
                 readonly property bool revealPending: !!currentPane && currentPane.concealed
                 x: chatWidth.conversationLeft
                 Binding on width {
-                    value: chatPage.width - chatWidth.conversationLeft - chatWidth.conversationRight
+                    value: chatWidth.conversationWidth
                     when: !conversation.visible || !sidebarWidthMotion.moving || sidebarResizeHandle.resizing
                     restoreMode: Binding.RestoreNone
                 }
@@ -1278,6 +1445,7 @@ ApplicationWindow {
                     if (key === parkedTailKey) parkedTailKey = ""
                     const previous = currentPane
                     let pane = panes[key]
+                    const wasCached = !!pane && pane.initialized && pane.renderReady
                     if (!pane) {
                         pane = conversationComponent.createObject(conversationHost, {
                             viewKey:key, messageModel:backend.messageModel, renderReady:false, officeMode:backend.cowork.active
@@ -1299,10 +1467,18 @@ ApplicationWindow {
                     pane.concealed = true
                     pane.current = true
                     pane.view.restoring = true
-                    // Attachment, queue and status controls set the viewport
-                    // height before a new ListView receives its row model.
-                    pendingKey = key
-                    pendingGeneration = pane.renderGeneration
+                    // A cached pane already has its controls and viewport; activate
+                    // immediately to avoid multi-frame FrameAnimation stalls in basic loop.
+                    if (wasCached) {
+                        pendingKey = ""
+                        pendingGeneration = -1
+                        activate(key, pane.renderGeneration)
+                    } else {
+                        // Attachment, queue and status controls set the viewport
+                        // height before a new ListView receives its row model.
+                        pendingKey = key
+                        pendingGeneration = pane.renderGeneration
+                    }
                 }
                 function activate(key, generation) {
                     if (backend.conversationToken !== key || backend.messageModel.openGeneration !== generation)
@@ -1364,7 +1540,16 @@ ApplicationWindow {
                 }
                 Component {
                     id: conversationComponent
-                    ConversationPane { anchors.fill: parent; openAtBottom: true; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible }
+                    ConversationPane {
+                        x: 0; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        Component.onCompleted: width = conversationHost.width
+                        Binding on width {
+                            value: conversationHost.width
+                            when: visible
+                            restoreMode: Binding.RestoreNone
+                        }
+                        openAtBottom: true; showInternalScrollBar: false; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible
+                    }
                 }
             }
 
@@ -1375,10 +1560,51 @@ ApplicationWindow {
             }
             Connections { target: backend; function onViewChanged() { widthLimitMascot.reset() } }
 
-            QuestionNavigator {
-                anchors.right: parent.right
+            Item {
+                id: conversationHoverArea
+                x: 0; width: parent.width
                 anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                z: -1
+                HoverHandler { id: conversationAreaHover; blocking: false }
+            }
+
+            QuestionNavigator {
+                anchors.left: parent.left; anchors.leftMargin: sidebar.width < 10 ? 10 : 4
+                anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                side: "left"
                 view: conversation; enabled: !chatCover.visible; z: 20
+            }
+
+            HoverScrollBar {
+                id: mainConversationScrollBar
+                objectName: "conversationScrollBar"
+                anchors.right: parent.right; anchors.rightMargin: webPane.opened ? 13 : 10
+                anchors.top: conversationHost.top; anchors.bottom: conversationHost.bottom
+                z: 26
+                orientation: Qt.Vertical
+                enabled: conversation.visible && !chatCover.visible
+                reveal: conversationAreaHover.hovered || !!(conversationHost.currentPane && conversationHost.currentPane.selection.hovering)
+                size: Math.min(1, conversation.height / Math.max(1, conversation.contentHeight))
+                Binding {
+                    target: mainConversationScrollBar
+                    property: "position"
+                    value: conversation.visibleArea.yPosition
+                    when: !mainConversationScrollBar.pressed
+                    restoreMode: Binding.RestoreNone
+                }
+                onPressedChanged: if (pressed) {
+                    conversation.forceActiveFocus()
+                    conversation.beginBrowsing()
+                }
+                onPositionChanged: {
+                    if (pressed && !conversation.anchoring) {
+                        const maxRange = Math.max(0.0001, 1 - size)
+                        const progress = Math.max(0, Math.min(1, position / maxRange))
+                        const target = conversation.originY + progress * Math.max(0, conversation.contentHeight - conversation.height)
+                        if (Math.abs(target - conversation.contentY) > 1)
+                            conversation.scrollBy(target - conversation.contentY)
+                    }
+                }
             }
             ActionButton {
                 id: latestMessages; objectName: "latestMessagesButton"
@@ -1400,7 +1626,7 @@ ApplicationWindow {
                 onConfigureProvider: window.settings(0)
                 x: chatWidth.composerLeft; anchors.bottom: parent.bottom
                 anchors.bottomMargin: Math.max(57, Math.max(footerActions.height, desktopPluginMenu.height) + Theme.control(10) + 13)
-                width: parent.width - chatWidth.composerLeft - chatWidth.composerRight
+                width: chatWidth.composerWidth
                 modelChooserVisible: modelPopup.visible
                 onOpenModels: modelPopup.toggle()
                 onChooseFiles: attachmentDialog.open()
@@ -1462,8 +1688,13 @@ ApplicationWindow {
         Loader {
             id: workspaceGroupLoader
             property bool visited: false
-            anchors { left: parent.left; top: header.bottom; bottom: parent.bottom }
-            width: parent.width - (window.groupPageOpen ? webPane.animatedWidth : 0)
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+            Component.onCompleted: width = mainArea.width
+            Binding on width {
+                value: mainArea.width - (window.groupPageOpen ? webPane.animatedWidth : 0)
+                when: window.groupPageOpen && ((!sidebarWidthMotion.moving && !webPane.moving) || window.paneResizing)
+                restoreMode: Binding.RestoreNone
+            }
             visible: window.groupPageOpen
             active: visited
             sourceComponent: SessionGroupPage {
@@ -1480,10 +1711,12 @@ ApplicationWindow {
             onSideConfigureProvider: window.settings(0)
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
             visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
-            anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
-            preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.resizing ? webResizeHandle.dragWidth : window.webPreferredWidth > 0 ? window.webPreferredWidth : Math.min(540, Math.max(350, parent.width * 0.46))))
+            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+            preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, window.webPreferredWidth > 0 ? window.webPreferredWidth : sidebarResizeHandle.resizing && sidebarResizeHandle.webWidthAtPress > 0 ? sidebarResizeHandle.webWidthAtPress : Math.min(540, Math.max(350, parent.width * 0.46))))
+            dragWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.dragWidth))
             onStudyAttachFile: path => window.attachChatFile(path)
             resizing: webResizeHandle.resizing
+            passiveResizing: sidebarResizeHandle.resizing
             blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive || modelPopup.visible || (subagentMatrix.visible && (subagentMatrix.desiredOpen || subagentMatrix.animating)) || subagentIndicator.popupVisible || desktopPluginMenu.popupVisible || backend.pendingApproval.id !== undefined || backend.desktopPlugins.hostServices.pendingApproval.id !== undefined
         }
 
@@ -1491,7 +1724,7 @@ ApplicationWindow {
             id: webResizeHandle; objectName: "webPaneResizeHandle"
             // Keep the extra hit area on the chat side, clear of the native browser.
             readonly property int paneOverhang: 6
-            x: webPane.x - (width - paneOverhang); width: 18; anchors.top: header.bottom; anchors.bottom: parent.bottom; z: 40
+            x: webPane.x - (width - paneOverhang); width: 18; anchors.top: parent.top; anchors.bottom: parent.bottom; z: 40
             visible: resizing || webPane.visible && webPane.opened && !webPane.moving
             enabled: !webPane.blocked && !chatSelection.dragging
             cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
@@ -1504,21 +1737,31 @@ ApplicationWindow {
             }
             function finishResize(collapse) {
                 if (!resizing) return
+                const releasedWidth = webPane.dragWidth
                 if (collapse) {
+                    webPane.snapWidthTo(releasedWidth)
                     if (window.webPreferredWidth <= 0) window.webPreferredWidth = webGesture.pressWidth
                     if (webPane.mode === "study") window.studySidebarExpanded = false
                     webPane.dismiss()
-                } else window.webPreferredWidth = webGesture.settledWidth
-                webGesture.end()
+                    webGesture.end()
+                    if (releasedWidth >= 0.5) webPane.startWidthMotion()
+                } else {
+                    const settled = webGesture.settledWidth
+                    const rebound = Math.abs(releasedWidth - settled) >= 0.5
+                    window.webPreferredWidth = settled
+                    if (rebound) webPane.snapWidthTo(releasedWidth)
+                    else webPane.snapWidth()
+                    webGesture.end()
+                    if (rebound) webPane.startWidthMotion()
+                }
             }
             onPressed: mouse => {
                 webGesture.begin(mapToItem(window.contentItem,mouse.x,mouse.y).x,webPane.width)
-                webPane.snapWidth()
+                webPane.snapWidthTo(webPane.width)
             }
             onPositionChanged: mouse => {
                 if (!pressed || !resizing) return
                 webGesture.move(mapToItem(window.contentItem,mouse.x,mouse.y).x)
-                webPane.snapWidth()
             }
             onReleased: finishResize(webGesture.collapseReady)
             onCanceled: finishResize(false)
@@ -1530,7 +1773,13 @@ ApplicationWindow {
         Loader {
             id: settingsLoader
             objectName: "settingsPageLoader"
-            anchors.top: header.bottom; anchors.bottom: parent.bottom; width: parent.width
+            anchors.top: parent.top; anchors.bottom: parent.bottom
+            Component.onCompleted: width = mainArea.width
+            Binding on width {
+                value: mainArea.width
+                when: window.page === "settings"
+                restoreMode: Binding.RestoreNone
+            }
             active: window.settingsPreload || window.page === "settings"
             asynchronous: window.page !== "settings"
             sourceComponent: Component {
@@ -1618,29 +1867,18 @@ ApplicationWindow {
                  && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
     }
     ApprovalDialog { objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay; approvalBackend: backend.desktopPlugins.hostServices }
-    Rectangle {
-        visible: !!window.draggedSession
-        x: Math.min(window.sessionDragPoint.x + 12, window.contentItem.width - width - 4)
-        y: Math.min(window.sessionDragPoint.y + 10, window.contentItem.height - height - 4)
+    Item {
+        id: sidebarDragPreview
+        objectName: "sidebarSessionDragPreview"
+        visible: !!window.draggedSession || !!window.draggingProjectId
+        x: window.sidebarDragRect.x; y: window.sidebarDragRect.y
+        width: window.sidebarDragRect.width; height: window.sidebarDragRect.height
         z: 120
-        width: Math.min(240, dragCaption.implicitWidth + 24)
-        height: Theme.control(30)
-        radius: 7; color: Theme.surface; border.color: Theme.accent
-        Text {
-            id: dragCaption
-            anchors.centerIn: parent
-            width: parent.width - 24
-            text: window.draggedSession?.title || ""
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            color: Theme.ink
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(11, visible)
-        }
     }
     SidebarMenus {
         id: sidebarMenus; objectName: "sidebarMenus"; parent: Overlay.overlay; anchors.fill: parent
         onCoworkInstanceRequested: (id, action) => window.manageCoworker(id, action)
+        onProjectRebuilt: newSession => window.showOpenedProject(newSession)
     }
     Rectangle {
         z: 100; anchors.horizontalCenter: mainArea.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 27

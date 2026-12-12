@@ -77,7 +77,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     render_loop = configure_graphics(settings)
     if os.environ.get("UMEKO_DIAGNOSTICS"):
         diagnostic("QSG_RENDER_LOOP:" + (render_loop or "default"))
-    configure(root, enabled=settings['webDisplay'] == 'embedded')
+    configure(root, enabled=settings['webDisplay'] == 'embedded', profile=data_location.directory)
     from PySide6.QtQuickControls2 import QQuickStyle
     QQuickStyle.setStyle("UmekoStyle")
     QQuickStyle.setFallbackStyle("Basic")
@@ -101,6 +101,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         engine.rootContext().setContextProperty("installer", installer)
         engine.load(QUrl.fromLocalFile(str(root / "app/qml/Installer.qml")))
         if not engine.rootObjects(): raise RuntimeError("安装器界面加载失败")
+        app.aboutToQuit.connect(installer.cleanupOnQuit)
         QTimer.singleShot(0, installer.begin)
         return app, engine, installer
     controller = Controller(root, data_location=data_location, owns_profile_lock=owns_profile_lock)
@@ -134,6 +135,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     configure_engine(engine)
     engine.warnings.connect(lambda errors: diagnostic("\n".join(e.toString() for e in errors)))
     engine.rootContext().setContextProperty("backend", controller)
+    from app.window_chrome import NativeWindowChrome
     from app.quick_wake import QuickWake
     quick_wake = QuickWake(controller)
     engine.rootContext().setContextProperty("quickWake", quick_wake)
@@ -149,13 +151,11 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     if not engine.rootObjects():
         controller.close()
         raise RuntimeError("QML 界面加载失败")
+    controller._window_chrome = NativeWindowChrome(engine.rootObjects()[0], controller, controller)
+    from app.font_shortcuts import WindowFontShortcuts
+    controller._font_shortcuts = WindowFontShortcuts(engine.rootObjects()[0], controller)
     from app.voice_input import VoiceHotkeyFilter
     controller._voice_hotkey = VoiceHotkeyFilter(app, engine.rootObjects()[0], controller.voiceInput)
-    from app.presentation_pause import PresentationPause
-    controller._presentation_pause = PresentationPause(app)
-    controller._presentation_pause.attach(engine.rootObjects()[0])
-    controller._presentation_pause.pausedChanged.connect(controller.setPresentationPaused)
-    app.aboutToQuit.connect(controller._presentation_pause.close)
     app.aboutToQuit.connect(controller.close)
     from app.tray import TrayController
     controller._system_tray = TrayController(engine.rootObjects()[0], QIcon(str(root / "app/icons/app.png")), controller)
