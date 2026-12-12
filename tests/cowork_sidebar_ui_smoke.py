@@ -425,6 +425,15 @@ def run(output=None):
             assert reached, 'Tab never reached the data row buttons'
             wait(lambda: find('coworkFeatureMore_data').property('opacity') == 1 and find('coworkFeatureNew_data').property('opacity') == 1,
                  'row actions on keyboard focus')
+            other = 'coworkFeatureMore_data' if reached == 'coworkFeatureNew_data' else 'coworkFeatureNew_data'
+            assert visible(reached + 'FocusBorder'), 'focused row action must show a border'
+            assert not visible(other + 'FocusBorder'), 'unfocused row action must not show a border'
+            QTest.keyClick(window, Qt.Key_Tab)
+            wait(lambda: window.activeFocusItem().objectName() == other, 'Tab to the other row action')
+            assert visible(other + 'FocusBorder'), 'Tab did not move the border to the other row action'
+            assert not visible(reached + 'FocusBorder'), 'Tab left a border on the first row action'
+            QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
+            wait(lambda: window.activeFocusItem().objectName() == reached, 'Backtab to the first row action')
             reached_menu = 'coworkTypeContextMenu' if reached == 'coworkFeatureMore_data' else 'coworkInstanceChooser'
             # Tab straight followed by Space, with no event processing in between,
             # runs the button's action.
@@ -448,7 +457,6 @@ def run(output=None):
             # A click with no press, as an accessibility Invoke gives, on the focused
             # and shown button runs its action. The other button of the row has not
             # been pressed in this run.
-            other = 'coworkFeatureMore_data' if reached == 'coworkFeatureNew_data' else 'coworkFeatureNew_data'
             other_menu = 'coworkTypeContextMenu' if other == 'coworkFeatureMore_data' else 'coworkInstanceChooser'
             find(other).forceActiveFocus()
             wait(lambda: find(other).property('opacity') == 1, 'focused button shown')

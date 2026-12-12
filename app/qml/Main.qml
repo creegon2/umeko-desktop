@@ -1336,6 +1336,14 @@ ApplicationWindow {
                         anchors.right: parent.right; anchors.rightMargin: sidebarContent.rowActionSize; anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width
                         quiet: true; glyph: "plus"
+                        Rectangle {
+                            objectName: featurePlus.objectName + "FocusBorder"
+                            anchors.fill: parent
+                            radius: 8
+                            color: "transparent"
+                            border.color: Theme.accent
+                            visible: featurePlus.activeFocus
+                        }
                         hint: sidebarItem.featureActive ? I18n.t("新增会话") : ""
                         Accessible.name: I18n.t("新增会话") + " · " + (modelData.title || "")
                         onClicked: {
@@ -1365,6 +1373,14 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         width: sidebarContent.rowActionSize; height: width
                         quiet: true; glyph: "more"
+                        Rectangle {
+                            objectName: featureMore.objectName + "FocusBorder"
+                            anchors.fill: parent
+                            radius: 8
+                            color: "transparent"
+                            border.color: Theme.accent
+                            visible: featureMore.activeFocus
+                        }
                         hint: sidebarItem.featureActive ? I18n.t("更多操作") : ""
                         Accessible.name: I18n.t("更多操作") + " · " + (modelData.title || "")
                         onClicked: {
