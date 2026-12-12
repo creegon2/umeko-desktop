@@ -1,4 +1,5 @@
 """Parity, bounds, and fallback tests for the native Rust `umeko-core` library."""
+import ctypes
 import os
 import random
 import unittest
@@ -154,6 +155,75 @@ class NativeCoreTests(unittest.TestCase):
             # Unknown language in highlight returns false normally and must not log a warning.
             with self.assertNoLogs('app.native_core', level='WARNING'):
                 self.assertIsNone(native_core.highlight('x = 1', 'unknown-language', 100))
+
+    def test_library_without_take_last_panic_export_still_works(self):
+        # A v0.9.1-era umeko_core library has every other export but not
+        # umeko_core_take_last_panic; _library() must still load it and the
+        # wrappers must never touch the missing export.
+        class FakeFunction:
+            def __init__(self, impl):
+                self._impl = impl
+                self.argtypes = None
+                self.restype = None
+                self.calls = 0
+
+            def __call__(self, *args):
+                self.calls += 1
+                return self._impl(*args)
+
+        span = native_core._LINK_SPAN_STRUCT.pack(0, 19, 0, 19, 0, 0)
+        span_buffer = ctypes.create_string_buffer(span, len(span))
+
+        def fill_links(_src, _len, out):
+            view = out._obj
+            view.handle = 1
+            view.spans = ctypes.addressof(span_buffer)
+            view.count = 1
+            return True
+
+        class OldLibrary:
+            def __init__(self):
+                self.scan_result = True
+                self.code_path_result = True
+                self.umeko_core_highlight = FakeFunction(lambda *_args: False)
+                self.umeko_core_highlight_free = FakeFunction(lambda _handle: None)
+                self.umeko_core_scan_links = FakeFunction(
+                    lambda src, size, out: fill_links(src, size, out) if self.scan_result else False
+                )
+                self.umeko_core_links_free = FakeFunction(lambda _handle: None)
+                self.umeko_core_fenced_ranges = FakeFunction(lambda *_args: False)
+                self.umeko_core_fenced_free = FakeFunction(lambda _handle: None)
+                self.umeko_core_split_blocks = FakeFunction(lambda *_args: False)
+                self.umeko_core_render_markdown_html = FakeFunction(lambda *_args: False)
+                self.umeko_core_bytes_free = FakeFunction(lambda _handle: None)
+                self.umeko_core_is_code_path = FakeFunction(lambda *_args: self.code_path_result)
+                self.umeko_core_classify_diff_lines = FakeFunction(lambda *_args: False)
+                self.umeko_core_diff_free = FakeFunction(lambda _handle: None)
+
+        old_lib = OldLibrary()
+        self.assertFalse(hasattr(old_lib, 'umeko_core_take_last_panic'))
+        environ = {key: value for key, value in os.environ.items() if key != 'UMEKO_DISABLE_NATIVE_CORE'}
+        native_core.reset_cache()
+        with patch.dict(os.environ, environ, clear=True), \
+                patch('app.native_core.ctypes.CDLL', return_value=old_lib) as cdll, \
+                patch.object(native_core.Path, 'is_file', return_value=True):
+            self.assertIs(native_core.available(), True)
+            cdll.assert_called_once()
+            with self.assertNoLogs('app.native_core', level='WARNING'):
+                old_lib.scan_result = True
+                self.assertEqual(native_core.scan_links('https://example.com'), [(0, 19, 0, 19, 0, 0)])
+                self.assertEqual(old_lib.umeko_core_links_free.calls, 1)
+
+                old_lib.scan_result = False
+                self.assertIsNone(native_core.scan_links('访问https://example.com'))
+                self.assertIsNone(native_core.highlight('x = 1', 'python', 100))
+                self.assertEqual(old_lib.umeko_core_links_free.calls, 1)
+                self.assertEqual(old_lib.umeko_core_highlight_free.calls, 0)
+
+                old_lib.code_path_result = True
+                self.assertIs(native_core.is_code_path('app/main.py'), True)
+                old_lib.code_path_result = False
+                self.assertIs(native_core.is_code_path('not a path'), False)
 
     def test_unknown_language_highlight_logs_no_warning_with_real_library(self):
         if not native_core.available():
