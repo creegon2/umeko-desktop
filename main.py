@@ -152,6 +152,8 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         controller.close()
         raise RuntimeError("QML 界面加载失败")
     controller._window_chrome = NativeWindowChrome(engine.rootObjects()[0], controller, controller)
+    from app.font_shortcuts import WindowFontShortcuts
+    controller._font_shortcuts = WindowFontShortcuts(engine.rootObjects()[0], controller)
     from app.voice_input import VoiceHotkeyFilter
     controller._voice_hotkey = VoiceHotkeyFilter(app, engine.rootObjects()[0], controller.voiceInput)
     app.aboutToQuit.connect(controller.close)
@@ -268,6 +270,8 @@ if __name__ == "__main__":
         start(app, engine, controller, Path(sys.argv[sys.argv.index('--remote-workdir-smoke') + 1]))
     elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
         controller.appAbout.startAutomaticChecks()
+        if instance_lock is not None and '--cli-host' not in sys.argv:
+            controller.localCapabilities.start_automatic_speech()
     if "--smoke" in sys.argv:
         notifications = controller._task_notifications.native
         diagnostic("NATIVE_NOTIFICATIONS_READY:" + str(int(notifications.library is not None or notifications.desktop is not None)))
