@@ -344,10 +344,15 @@ def run(output=None):
             QTest.mouseMove(window, window.contentItem().boundingRect().center().toPoint())
             wait(lambda: find('coworkFeatureNew_data').property('opacity') == 0, 'data plus hidden again')
             folded = next(item for item in cowork.rows if item['id'] == 'cowork-type:data')['collapsed']
+            # Windows UI Automation focuses the cached element immediately before
+            # dispatching its Invoke press, even if the button was hidden.
+            find('coworkFeatureNew_data').forceActiveFocus(Qt.OtherFocusReason)
+            wait(lambda: find('coworkFeatureNew_data').property('activeFocus'), 'native Invoke focus')
             accessible_press('coworkFeatureNew_data')
             QTest.qWait(300)
             assert not popup('coworkInstanceChooser'), 'hidden plus acted after an earlier press'
             assert next(item for item in cowork.rows if item['id'] == 'cowork-type:data')['collapsed'] != folded, 'hidden plus did not act on the row'
+            assert not find('coworkFeatureNew_data').property('activeFocus'), 'hidden Invoke left focus on the plus'
             cowork.toggleType('data')
             QTest.qWait(150)
             # Hovering a feature row and switching the view in the same frame
@@ -458,7 +463,7 @@ def run(output=None):
             # and shown button runs its action. The other button of the row has not
             # been pressed in this run.
             other_menu = 'coworkTypeContextMenu' if other == 'coworkFeatureMore_data' else 'coworkInstanceChooser'
-            find(other).forceActiveFocus()
+            find(other).forceActiveFocus(Qt.TabFocusReason)
             wait(lambda: find(other).property('opacity') == 1, 'focused button shown')
             accessible_press(other)
             QTest.qWait(300)

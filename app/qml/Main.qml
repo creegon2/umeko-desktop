@@ -1006,6 +1006,14 @@ ApplicationWindow {
                     // hover from rowMouse.
                     readonly property bool featureActive: coworkType && (hoverRevealed || featurePlus.activeFocus
                                                                          || featureMore.activeFocus || sidebarMenus.menuTypeId === modelData.typeId)
+                    function invokeFeatureAction(button) {
+                        // Windows UI Automation can give a hidden button OtherFocusReason
+                        // immediately before invoking it. That focus alone is not a reveal.
+                        const shown = hoverRevealed || sidebarMenus.menuTypeId === modelData.typeId
+                                      || (button.activeFocus && button.focusReason !== Qt.OtherFocusReason)
+                        if (!shown && button.activeFocus) sidebarItem.forceActiveFocus()
+                        button.activate(shown)
+                    }
                     // A tap or a press without an earlier hover reports hover in the
                     // same event as the press, so hover counts only once that event
                     // has been handled. Keyboard focus and an open menu count at once.
@@ -1346,11 +1354,15 @@ ApplicationWindow {
                         }
                         hint: sidebarItem.featureActive ? I18n.t("新增会话") : ""
                         Accessible.name: I18n.t("新增会话") + " · " + (modelData.title || "")
+                        Accessible.onPressAction: sidebarItem.invokeFeatureAction(featurePlus)
+                        function activate(shown) {
+                            if (shown) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
+                            else window.selectSidebar(modelData)
+                        }
                         onClicked: {
                             const act = pressSeen ? pressShown : sidebarItem.featureActive
                             pressSeen = false
-                            if (act) window.startFeatureSession(modelData.typeId, sidebarMenus.mapFromItem(featurePlus, 0, featurePlus.height))
-                            else window.selectSidebar(modelData)
+                            activate(act)
                         }
                     }
                     ActionButton {
@@ -1383,11 +1395,15 @@ ApplicationWindow {
                         }
                         hint: sidebarItem.featureActive ? I18n.t("更多操作") : ""
                         Accessible.name: I18n.t("更多操作") + " · " + (modelData.title || "")
+                        Accessible.onPressAction: sidebarItem.invokeFeatureAction(featureMore)
+                        function activate(shown) {
+                            if (shown) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
+                            else window.selectSidebar(modelData)
+                        }
                         onClicked: {
                             const act = pressSeen ? pressShown : sidebarItem.featureActive
                             pressSeen = false
-                            if (act) sidebarMenus.openFor(modelData, sidebarMenus.mapFromItem(featureMore, 0, featureMore.height))
-                            else window.selectSidebar(modelData)
+                            activate(act)
                         }
                     }
                     Loader {
