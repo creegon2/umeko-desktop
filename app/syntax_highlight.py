@@ -12,6 +12,8 @@ from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QCoreApplica
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 from PySide6.QtQml import qmlRegisterType
 
+from .qml_lifetime import forget_on_destroy
+
 MAX_CHARS, MAX_LINES, MAX_LINE = 48_000, 1_000, 2_000
 MAX_SPANS, MAX_PENDING, CACHE_BYTES, CACHE_ENTRIES = 32_000, 8, 8 * 1024 * 1024, 64
 ALIASES = {
@@ -191,6 +193,27 @@ class SyntaxHighlighter(QObject):
         self.timer.setSingleShot(True); self.timer.setInterval(self._debounce_ms)
         self.timer.timeout.connect(self._prepare)
         self._palette()
+        forget_on_destroy(self, SyntaxHighlighter._forget)
+
+    def _forget(self):
+        # Python references only; see forget_on_destroy. The token lines are
+        # the largest data a destroyed highlighter would otherwise keep.
+        self._quick = self._doc = None
+        self.native.lines = {}
+
+    @Slot()
+    def release(self):
+        """Drop the document before QML deletes this object; see qml_lifetime.
+
+        The native highlighter stays attached: detaching it clears and lays
+        out again every block of a document that is deleted right after.
+        """
+        if self._doc is not None and shiboken6.isValid(self._doc):
+            self._doc.contentsChange.disconnect(self._schedule)
+        # A new generation makes in-flight token results stale.
+        self._generation += 1
+        self.timer.stop()
+        self._forget()
 
     def _palette(self):
         self.native.formats = {}
@@ -222,6 +245,16 @@ class SyntaxHighlighter(QObject):
         if quick is not None and self.parent() is None: self.setParent(quick)
         self._doc = quick if isinstance(quick, QTextDocument) else quick.textDocument() if quick else None
         if self._doc is not None: self._doc.contentsChange.connect(self._schedule)
+        elif shiboken6.isValid(self.native):
+            # No document: retire queued and in-flight requests and keep
+            # nothing from the old text.
+            self._generation += 1; self._attempts = 0
+            self.timer.stop()
+            self.native.valid = False
+            self._forget()
+            self._status = "plain"
+            self.changed.emit()
+            return
         self._schedule()
 
     document = Property(QObject, get_document, set_document, notify=changed)

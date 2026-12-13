@@ -77,6 +77,7 @@ Item {
             TextSpacing {
                 document: editor.textDocument
                 fixedLineHeight: root.codeView ? Math.max(18, Math.round(editor.font.pixelSize * 1.5)) : 0
+                Component.onDestruction: release()
             }
             SyntaxHighlighter {
                 id: documentColors
@@ -84,6 +85,7 @@ Item {
                 document: editor.textDocument; language: root.state.language || ""; dark: Theme.dark
                 debounceMs: 0
                 enabled: !root.browserMode && !root.rich && !root.state.busy && (!!root.state.highlight || root.state.fileType === "markdown" && (root.state.text || "").length <= 48000 && !root.state.simple)
+                Component.onDestruction: release()
             }
         }
     }

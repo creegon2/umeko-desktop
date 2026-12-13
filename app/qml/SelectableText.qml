@@ -29,6 +29,7 @@ TextEdit {
         document: root.textDocument; enabled: root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible)
         active: !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive))
         color: Theme.accent
+        Component.onDestruction: release()
     }
     MouseArea {
         anchors.fill: parent; enabled: root.conversationLinks && !root.selectionController

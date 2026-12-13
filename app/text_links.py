@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 import shiboken6
 
 from .conversation_links import fenced_ranges, recognize_links, web_url
+from .qml_lifetime import forget_on_destroy
 
 LINK_PROPERTY = QTextFormat.UserProperty + 55
 _SCANNERS = threading.BoundedSemaphore(2)
@@ -121,6 +122,25 @@ class TextLinks(QObject):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._poll)
         self.resolved.connect(self._deliver)
+        forget_on_destroy(self, TextLinks._forget)
+
+    def _forget(self):
+        # Python references only; see forget_on_destroy.
+        self._quick = self._document = None
+        self._links, self._pending = {}, None
+
+    @Slot()
+    def release(self):
+        """Drop the document before QML deletes this object; see qml_lifetime."""
+
+        if self._document is not None and shiboken6.isValid(self._document):
+            self._document.contentsChanged.disconnect(self._schedule)
+        # A new generation cancels a scan in flight; its result is plain data.
+        self._generation += 1
+        self._lifetime['generation'] = self._generation
+        if not self._reading:
+            self._timer.stop()
+        self._forget()
 
     def get_document(self): return self._quick
 
@@ -134,6 +154,10 @@ class TextLinks(QObject):
         if self._document is not None:
             self._document.contentsChanged.connect(self._schedule)
         self.refresh()
+        # A scan in flight keeps the poll timer until its cancelled result
+        # returns, so the next document starts from a clean reading state.
+        if self._document is None and not self._reading:
+            self._timer.stop()
 
     document = Property(QObject, get_document, set_document, notify=changed)
 

@@ -67,6 +67,7 @@ Item {
                     document:body.textDocument;language:part.block.language || "";dark:Theme.dark
                     debounceMs:0
                     enabled:!part.pooled && part.code && (part.block.text || "").length<=48000
+                    Component.onDestruction:release()
                 }
                 Item {
                     id:links;anchors.fill:parent;enabled:!part.pooled

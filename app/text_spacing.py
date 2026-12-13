@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 import shiboken6
 from .math_render import formula_key
+from .qml_lifetime import forget_on_destroy
 
 # Cap decorative SceneGraph rectangles per text block so pathological huge messages stay bounded.
 MAX_DECOR_RECTS = 128
@@ -128,6 +129,20 @@ class TextSpacing(QObject):
         self._dark = False
         self._line_color = QColor("#d8dfe9")
         self._applying = False
+        self._connection = None
+        forget_on_destroy(self, TextSpacing._forget)
+
+    def _forget(self):
+        # Python references only; see forget_on_destroy.
+        self._quick = self._document = self._connection = None
+
+    @Slot()
+    def release(self):
+        """Drop the document before QML deletes this object; see qml_lifetime."""
+
+        if self._document is not None and shiboken6.isValid(self._document):
+            QObject.disconnect(self._connection)
+        self._forget()
 
     def get_document(self):
         return self._quick
@@ -136,14 +151,18 @@ class TextSpacing(QObject):
         if quick is self._quick:
             return
         if self._document is not None and shiboken6.isValid(self._document):
-            self._document.contentsChange.disconnect(self._schedule)
+            # Disconnect by handle: after a QML value source such as
+            # MessageBody's "Binding on width" is attached, PySide no longer
+            # finds this bound method by name and the disconnect fails.
+            QObject.disconnect(self._connection)
+        self._connection = None
         self._quick = quick
         self._document = quick.textDocument() if quick else None
         if self._document is not None:
             # TextEdit replaces its text on each streamed assignment, resetting
             # block formats. contentsChange runs before layout;
             # restore spacing here so no default-height layout reaches the view.
-            self._document.contentsChange.connect(self._schedule)
+            self._connection = self._document.contentsChange.connect(self._schedule)
         self._schedule()
         self.changed.emit()
 
@@ -699,6 +718,24 @@ class InlineCodeBackdrop(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._update)
+        forget_on_destroy(self, InlineCodeBackdrop._forget)
+
+    def _forget(self):
+        # Python references only; see forget_on_destroy.
+        self._quick = self._document = None
+        self._rects, self._quotes, self._hrs, self._tables, self._items = [], [], [], [], []
+
+    @Slot()
+    def release(self):
+        """Drop the document before QML deletes this object; see qml_lifetime."""
+
+        if self._document is not None and shiboken6.isValid(self._document):
+            try:
+                self._document.contentsChanged.disconnect(self._schedule_fast)
+            except Exception:
+                pass
+        self._timer.stop()
+        self._forget()
 
     def get_document(self):
         return self._quick
@@ -715,7 +752,12 @@ class InlineCodeBackdrop(QObject):
         self._document = quick.textDocument() if quick else None
         if self._document is not None:
             self._document.contentsChanged.connect(self._schedule_fast)
-        self._schedule_fast()
+            self._schedule_fast()
+        else:
+            # Without a document there is nothing to measure: drop the
+            # geometry now instead of on the next timer tick.
+            self._timer.stop()
+            self._forget()
         self.changed.emit()
 
     document = Property(QObject, get_document, set_document, notify=changed)
@@ -928,6 +970,24 @@ class DiffLineBackdrop(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._update)
+        forget_on_destroy(self, DiffLineBackdrop._forget)
+
+    def _forget(self):
+        # Python references only; see forget_on_destroy.
+        self._quick = self._document = None
+        self._raw_bands, self._bands = [], []
+
+    @Slot()
+    def release(self):
+        """Drop the document before QML deletes this object; see qml_lifetime."""
+
+        if self._document is not None and shiboken6.isValid(self._document):
+            try:
+                self._document.contentsChanged.disconnect(self._schedule)
+            except Exception:
+                pass
+        self._timer.stop()
+        self._forget()
 
     def get_document(self):
         return self._quick
@@ -944,7 +1004,10 @@ class DiffLineBackdrop(QObject):
         self._document = quick.textDocument() if quick else None
         if self._document is not None:
             self._document.contentsChanged.connect(self._schedule)
-        self._schedule()
+            self._schedule()
+        else:
+            self._timer.stop()
+            self._forget()
         self.changed.emit()
 
     document = Property(QObject, get_document, set_document, notify=changed)

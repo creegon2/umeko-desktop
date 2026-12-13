@@ -29,6 +29,8 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QRectF, QTim
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
+from .qml_lifetime import forget_on_destroy
+
 _log = logging.getLogger(__name__)
 URL_PREFIX = 'image://umath/'  # short references in prepared history and copy documents
 PNG_PREFIX = 'data:image/png;umath='
@@ -899,6 +901,22 @@ class FormulaSelection(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(0)
         self._timer.timeout.connect(self._update)
+        forget_on_destroy(self, FormulaSelection._forget)
+
+    def _forget(self):
+        # Python references only; see forget_on_destroy.
+        self._quick = self._document = None
+        self._rects = []
+
+    @Slot()
+    def release(self):
+        """Drop the document before QML deletes this object; see qml_lifetime."""
+
+        if self._document is not None and shiboken6.isValid(self._document):
+            self._document.contentsChanged.disconnect(self._schedule)
+            self._document.documentLayout().documentSizeChanged.disconnect(self._schedule)
+        self._timer.stop()
+        self._forget()
 
     def get_document(self):
         return self._quick
@@ -914,7 +932,13 @@ class FormulaSelection(QObject):
         if self._document is not None:
             self._document.contentsChanged.connect(self._schedule)
             self._document.documentLayout().documentSizeChanged.connect(self._schedule)
-        self._schedule()
+            self._schedule()
+        else:
+            self._timer.stop()
+            had_rects = bool(self._rects)
+            self._forget()
+            if had_rects:
+                self.changed.emit()
 
     document = Property(QObject, get_document, set_document, notify=changed)
 

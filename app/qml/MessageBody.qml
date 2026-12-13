@@ -84,6 +84,7 @@ Column {
                     TextSpacing {
                         id: proseSpacing
                         Component.onCompleted: refresh()
+                        Component.onDestruction: release()
                         document: proseText.textDocument
                         factor: Theme.proseLineHeight
                         styleInlineCode: root.markdown
@@ -109,6 +110,7 @@ Column {
                         pillBorderColor: Theme.dark ? Qt.rgba(Theme.ink.r, Theme.ink.g, Theme.ink.b, 0.08) : Qt.rgba(0, 0, 0, 0)
                         lineColor: Theme.line
                         radius: 4.5
+                        Component.onDestruction: release()
                     }
                     Item {
                         z: -1
@@ -132,6 +134,7 @@ Column {
                         id: formulaSelection
                         document: proseText.textDocument; color: proseText.selectedTextColor
                         selectionStart: proseText.selectionStart; selectionEnd: proseText.selectionEnd
+                        Component.onDestruction: release()
                     }
                     Repeater {
                         model: formulaSelection.rects
@@ -238,6 +241,7 @@ Column {
                                     document: codeText.textDocument
                                     active: (part.modelData.language || "").toLowerCase() === "diff"
                                     dark: Theme.dark
+                                    Component.onDestruction: release()
                                 }
                                 Item {
                                     z: -1
@@ -259,6 +263,7 @@ Column {
                                     document: codeText.textDocument; language: part.modelData.language || ""; dark: Theme.dark
                                     enabled: codeText.visible && (!root.selectionController || root.selectionController.sessionActive)
                                     renderGeneration: root.selectionController ? root.selectionController.renderGeneration : 0
+                                    Component.onDestruction: release()
                                 }
                             }
                         }

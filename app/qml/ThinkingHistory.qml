@@ -37,7 +37,7 @@ Column {
             color: Theme.muted; font.pixelSize: Theme.font(13, visible, root.selectionController); wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
             selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset
             conditionalSelection: true
-            TextSpacing { document: thinkingText.textDocument; factor: Theme.proseLineHeight }
+            TextSpacing { document: thinkingText.textDocument; factor: Theme.proseLineHeight; Component.onDestruction: release() }
         }
     }
 }
