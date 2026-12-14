@@ -1,4 +1,4 @@
-"""Decorate explicit web links in the unchanged rendered document."""
+"""Decorate explicit web links and local file paths in the unchanged rendered document."""
 import queue
 import threading
 
@@ -6,7 +6,8 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 import shiboken6
 
-from .conversation_links import fenced_ranges, recognize_links, web_url
+from .conversation_links import (_strip, fenced_ranges, local_target, python_scan_paths, recognize_links,
+                                 usable_here, web_url)
 
 LINK_PROPERTY = QTextFormat.UserProperty + 55
 _SCANNERS = threading.BoundedSemaphore(2)
@@ -23,7 +24,50 @@ def link_info(link, source):
     return {'kind':link.kind, 'target':link.target, '_source':source}
 
 
-def _resolve_native_spans(plain, fragments, previous, cancelled):
+def _file_info(found, source, context):
+    path, line, column = found
+    return {'kind': 'file', 'target': path, 'line': line, 'column': column, '_source': source, '_context': context}
+
+
+def _anchor_info(href, generated, previous, paths):
+    """Validate an anchor again: rendered Markdown anchors and our own decorations."""
+    old = previous.get(href, {}) if generated else {}
+    original = old.get('_source', href) if generated else href
+    if old.get('kind') == 'file' or not generated:
+        context = old.get('_context', 'href')
+        if paths and not web_url(original):
+            found = local_target(original, context)
+            return _file_info(found, original, context) if found else {}
+    target = web_url(original)
+    return {'kind': 'url', 'target': target, '_source': original} if target else {}
+
+
+def _code_span(text, paths):
+    """An inline code span whose whole text names a local file: `(lead, tail, info)` in UTF-16 units."""
+    if not paths:
+        return None
+    found = local_target(text, 'code')
+    if not found:
+        return None
+    stripped = _strip(text)
+    lead = text.find(stripped) if stripped else 0
+    units = utf16_offsets(text)
+    return units[lead], units[lead + len(stripped)], _file_info(found, text, 'code')
+
+
+def _plain_paths(plain, found, occupied, cancelled):
+    """`found`: `(utf16_start, utf16_end, char_start, char_end, (path, line, column))`."""
+    spans = []
+    for start, end, cs, ce, target in found:
+        if cancelled():
+            return []
+        if not usable_here(target[0]) or any(start < b and end > a for a, b in occupied):
+            continue
+        spans.append((start, end, _file_info(target, plain[cs:ce], 'bare')))
+    return spans
+
+
+def _resolve_native_spans(plain, fragments, previous, cancelled, paths=False):
     from . import native_core
     raw_fences = native_core.fenced_ranges(plain)
     if raw_fences is None:
@@ -36,12 +80,16 @@ def _resolve_native_spans(plain, fragments, previous, cancelled):
         if any(start < b and end > a for a, b in fences):
             continue
         if href:
-            original = previous.get(href, {}).get('_source', href) if generated else href
-            target = web_url(original)
-            info = {'kind': 'url', 'target': target, '_source': original} if target else {}
+            info = _anchor_info(href, generated, previous, paths)
             spans.append((start, end, info))
             occupied.append((start, end))
         elif inline:
+            code = _code_span(text, paths)
+            if code:
+                a, b, info = start + code[0], start + code[1], code[2]
+                spans.append((a, b, info))
+                occupied.append((a, b))
+                continue
             found = native_core.scan_links(text)
             if found is None:
                 return None
@@ -68,14 +116,24 @@ def _resolve_native_spans(plain, fragments, previous, cancelled):
         if not target:
             continue
         spans.append((us, ue, {'kind': 'url', 'target': target, '_source': raw}))
+        occupied.append((us, ue))
+    if paths:
+        native_paths = native_core.scan_paths(plain)
+        if native_paths is None:
+            return None
+        found = [(us, ue, cs, ce, target) for cs, ce, us, ue, target in native_paths]
+        spans.extend(_plain_paths(plain, found, occupied, cancelled))
     return spans
 
 
-def resolve_spans(plain, fragments, previous, cancelled):
-    """Only plain Python values enter the scanner; no Qt object crosses threads."""
+def resolve_spans(plain, fragments, previous, cancelled, paths=False):
+    """Only plain Python values enter the scanner; no Qt object crosses threads.
+
+    `paths` also links local files (reply text only; tool output stays web-only).
+    """
     if cancelled():
         return []
-    native = _resolve_native_spans(plain, fragments, previous, cancelled)
+    native = _resolve_native_spans(plain, fragments, previous, cancelled, paths)
     if native is not None:
         return native
     units = utf16_offsets(plain)
@@ -85,11 +143,14 @@ def resolve_spans(plain, fragments, previous, cancelled):
         if cancelled(): return []
         if any(start < b and end > a for a,b in fences): continue
         if href:
-            original = previous.get(href, {}).get('_source', href) if generated else href
-            target = web_url(original)
-            info = {'kind':'url','target':target,'_source':original} if target else {}
+            info = _anchor_info(href, generated, previous, paths)
             spans.append((start, end, info));occupied.append((start,end))
         elif inline:
+            code = _code_span(text, paths)
+            if code:
+                a, b = start+code[0], start+code[1]
+                spans.append((a,b,code[2]));occupied.append((a,b))
+                continue
             offsets = utf16_offsets(text)
             for link in recognize_links(text, cancelled=cancelled):
                 a, b = start+offsets[link.start], start+offsets[link.end]
@@ -97,7 +158,10 @@ def resolve_spans(plain, fragments, previous, cancelled):
     for link in recognize_links(plain, cancelled=cancelled):
         start, end = units[link.start], units[link.end]
         if not any(start < b and end > a for a,b in occupied):
-            spans.append((start,end,link_info(link,plain[link.start:link.end])))
+            spans.append((start,end,link_info(link,plain[link.start:link.end])));occupied.append((start,end))
+    if paths:
+        found = [(units[a], units[b], a, b, target) for a, b, target in python_scan_paths(plain)]
+        spans.extend(_plain_paths(plain, found, occupied, cancelled))
     return spans
 
 
@@ -108,7 +172,7 @@ class TextLinks(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._quick = self._document = None
-        self._enabled, self._active = False, True
+        self._enabled, self._active, self._paths = False, True, False
         self._color = QColor('#387756')
         self._applying, self._reading = False, False
         self._links, self._generation, self._pending = {}, 0, None
@@ -156,6 +220,13 @@ class TextLinks(QObject):
                 self.refresh()
     active = Property(bool, get_active, set_active, notify=changed)
 
+    def get_paths(self): return self._paths
+    def set_paths(self, value):
+        if value != self._paths:
+            self._paths = value;self.refresh()
+    # Reply text links local files too; tool output keeps web links only.
+    localPaths = Property(bool, get_paths, set_paths, notify=changed)
+
     def get_color(self): return self._color
     def set_color(self, value):
         if value != self._color:
@@ -189,7 +260,7 @@ class TextLinks(QObject):
                     iterator += 1
                 block = block.next()
             if plain:
-                self._pending = (self._generation, plain, fragments, self._links)
+                self._pending = (self._generation, plain, fragments, self._links, self._paths)
                 self._timer.start(0)
         self.changed.emit()
 
@@ -206,7 +277,7 @@ class TextLinks(QObject):
 
     def _start(self):
         if self._reading or self._pending is None: return
-        generation, plain, fragments, previous = self._pending
+        generation, plain, fragments, previous, paths = self._pending
         self._pending, self._reading = None, True
         lifetime, results = self._lifetime, self._results
         def cancelled():
@@ -217,7 +288,12 @@ class TextLinks(QObject):
                 while not cancelled():
                     acquired = _SCANNERS.acquire(timeout=.05)
                     if acquired: break
-                result = resolve_spans(plain, fragments, previous, cancelled) if acquired and not cancelled() else []
+                if not acquired or cancelled():
+                    result = []
+                elif paths:
+                    result = resolve_spans(plain, fragments, previous, cancelled, paths)
+                else:
+                    result = resolve_spans(plain, fragments, previous, cancelled)
             except Exception:
                 result = []
             finally:

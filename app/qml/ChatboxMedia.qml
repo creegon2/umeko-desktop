@@ -25,8 +25,9 @@ Column {
             required property int index
             property var item: root.items[index] || ({})
             property string key: root.toolId + "_" + index
-            readonly property bool sheet: backend.cowork.active && item.kind === "file" && /\.xlsx$/i.test(item.path || "")
-            readonly property bool previewable: sheet || ["markdown", "code", "text"].includes(item.kind)
+            // Text, workbooks and PDFs open in the right pane in every mode.
+            readonly property string previewKind: item.kind === "web" || !item.path ? "" : backend.previewKind(item.path, item.kind || "")
+            readonly property bool previewable: previewKind !== ""
             readonly property bool inlineImage: item.kind === "image" && !!item.preview
             readonly property bool inlineAudio: item.kind === "audio" && typeof chatboxAudio !== "undefined"
             objectName: "chatboxCard_" + key
@@ -40,7 +41,7 @@ Column {
             function open() {
                 if (item.kind === "web" && root.Window.window) root.Window.window.previewChatWeb(item, root.dataSource)
                 else if (previewable && root.Window.window) root.Window.window.previewChatDocument(
-                    sheet ? Object.assign({}, item, {kind:"xlsx"}) : item, "", root.selectionController?.dataSource)
+                    previewKind === item.kind ? item : Object.assign({}, item, {kind:previewKind}), "", root.selectionController?.dataSource)
                 else if (inlineImage && root.Window.window) root.Window.window.previewChatImage(item, root.items)
                 else backend.openChatboxPath(item.path, false)
             }

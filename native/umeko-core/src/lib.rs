@@ -293,6 +293,50 @@ pub extern "C" fn umeko_core_bytes_free(handle: *mut c_void) {
     }));
 }
 
+fn bytes_out(data: String, out: *mut BytesView) -> bool {
+    let boxed = Box::new(BytesBox { data });
+    let ptr = boxed.data.as_ptr();
+    let len = boxed.data.len();
+    let handle = Box::into_raw(boxed) as *mut c_void;
+    unsafe {
+        *out = BytesView { handle, data: ptr, len };
+    }
+    true
+}
+
+/// Local file paths in plain reply text as JSON
+/// `[[char_start, char_end, utf16_start, utf16_end, [path, line, column]], ...]`.
+/// Pure string scan: no filesystem or network access. Free with `umeko_core_bytes_free`.
+#[no_mangle]
+pub extern "C" fn umeko_core_scan_paths(text: *const u8, text_len: usize, out: *mut BytesView) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() {
+            return false;
+        }
+        let Some(src) = read_utf8(text, text_len) else {
+            return false;
+        };
+        bytes_out(links::scan_paths_json(src), out)
+    }))
+    .unwrap_or(false)
+}
+
+/// Validate one link target (`context`: 0 plain text, 1 inline code, 2 Markdown
+/// destination) as JSON `[path, line, column]` or `null`. Free with `umeko_core_bytes_free`.
+#[no_mangle]
+pub extern "C" fn umeko_core_local_target(text: *const u8, text_len: usize, context: u8, out: *mut BytesView) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() {
+            return false;
+        }
+        let (Some(src), Some(context)) = (read_utf8(text, text_len), links::PathContext::from_u8(context)) else {
+            return false;
+        };
+        bytes_out(links::local_target_json(src, context), out)
+    }))
+    .unwrap_or(false)
+}
+
 /// Pure syntax check for plausible workspace file path tokens inside inline code.
 #[no_mangle]
 pub extern "C" fn umeko_core_is_code_path(text: *const u8, text_len: usize) -> bool {

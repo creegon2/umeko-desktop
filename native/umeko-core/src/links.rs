@@ -478,9 +478,623 @@ pub fn scan_links(src: &str) -> Vec<LinkSpan> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Local file paths in reply text.
+//
+// Pure string rules: no filesystem, network or registry access happens here,
+// so scanning a long transcript never touches the disk or a remote share.
+// Existence is checked only when the user clicks a link.
+//
+// Limits follow VS Code's terminal link detector (terminalLocalLinkDetector.ts):
+// lines over 2000 characters are not scanned, a path over 1024 characters is
+// ignored and at most 10 paths are linked per line.
+
+/// Paths longer than this (Unicode scalars) are never linked.
+pub const MAX_PATH_CHARS: usize = 1024;
+/// Lines longer than this (Unicode scalars) are not scanned for bare paths.
+pub const MAX_PATH_LINE_CHARS: usize = 2000;
+/// At most this many bare paths are linked on one line.
+pub const MAX_PATHS_PER_LINE: usize = 10;
+
+/// Where a path candidate was written; each place has its own shape rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathContext {
+    /// Plain reply prose: needs a separator and a file extension, no spaces.
+    Bare,
+    /// The whole text of an inline code span.
+    Code,
+    /// The destination of a Markdown link (`[label](target)`).
+    Href,
+}
+
+impl PathContext {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Bare),
+            1 => Some(Self::Code),
+            2 => Some(Self::Href),
+            _ => None,
+        }
+    }
+}
+
+/// A local file named in reply text, with an optional 1-based line/column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalTarget {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// UNC (`\\host\share`, `//host/share`, mixed separators) and Win32/NT device
+/// paths (`\\?\`, `\\.\`, `\??\`). Windows contacts the host (SMB/WebDAV, with
+/// NTLM credentials) as soon as such a path reaches a filesystem call.
+pub fn is_remote_or_device_path(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    let sep = |c: u8| c == b'\\' || c == b'/';
+    (b.len() >= 2 && sep(b[0]) && sep(b[1])) || (b.len() >= 4 && sep(b[0]) && b[1] == b'?' && b[2] == b'?' && sep(b[3]))
+}
+
+#[inline]
+fn is_sep(ch: char) -> bool {
+    ch == '/' || ch == '\\'
+}
+
+fn has_drive_prefix(b: &[u8]) -> bool {
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+fn starts_with_ci(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len() && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    if !text.contains('%') {
+        return Some(text.to_string());
+    }
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = |c: u8| (c as char).to_digit(16);
+            let (Some(h), Some(l)) = (b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) else {
+                return None;
+            };
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Parse 1-9 ASCII digits; 0 becomes 1 (Codex `SourceLocation::single`).
+fn parse_position(digits: &str) -> Option<u32> {
+    if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse::<u32>().ok()?.max(1))
+}
+
+/// Split `:line[:col][-end[:col]]` or `#Lline[Ccol][-L?end[Ccol]]` off the end.
+fn split_location(raw: &str) -> (&str, u32, u32) {
+    if let Some(pos) = raw.rfind("#L") {
+        let suffix = &raw[pos + 2..];
+        let (first, _range) = suffix.split_once('-').unwrap_or((suffix, ""));
+        let range_ok = _range.is_empty() || {
+            let r = _range.strip_prefix('L').unwrap_or(_range);
+            let (l, c) = r.split_once('C').unwrap_or((r, ""));
+            parse_position(l).is_some() && (c.is_empty() || parse_position(c).is_some())
+        };
+        let (l, c) = first.split_once('C').unwrap_or((first, ""));
+        if range_ok {
+            if let Some(line) = parse_position(l) {
+                if c.is_empty() {
+                    return (&raw[..pos], line, 0);
+                }
+                if let Some(col) = parse_position(c) {
+                    return (&raw[..pos], line, col);
+                }
+            }
+        }
+    }
+    // `path:line`, `path:line:col`, optionally followed by `-line[:col]`.
+    let body = match raw.rfind('-') {
+        Some(dash) if dash > 0 && {
+            let r = &raw[dash + 1..];
+            let (l, c) = r.split_once(':').unwrap_or((r, ""));
+            parse_position(l).is_some() && (c.is_empty() || parse_position(c).is_some())
+                && raw[..dash].rfind(':').is_some_and(|colon| parse_position(&raw[colon + 1..dash]).is_some())
+        } => &raw[..dash],
+        _ => raw,
+    };
+    let Some(last) = body.rfind(':') else {
+        return (raw, 0, 0);
+    };
+    if last <= 1 {
+        return (raw, 0, 0);
+    }
+    let Some(tail) = parse_position(&body[last + 1..]) else {
+        return (raw, 0, 0);
+    };
+    if let Some(prev) = body[..last].rfind(':') {
+        if prev > 1 {
+            if let Some(line) = parse_position(&body[prev + 1..last]) {
+                return (&raw[..prev], line, tail);
+            }
+        }
+    }
+    (&raw[..last], tail, 0)
+}
+
+fn is_reserved_device_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    match upper.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        _ => {
+            let b = upper.as_bytes();
+            b.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && b[3].is_ascii_digit()
+        }
+    }
+}
+
+const WEB_SUFFIXES: [&str; 7] = ["com", "org", "net", "cn", "edu", "gov", "io"];
+const KNOWN_NAMES: [&str; 7] = ["makefile", "dockerfile", "cmakelists.txt", "readme", "license", ".gitignore", ".env"];
+
+fn has_file_extension(segment: &str) -> bool {
+    if KNOWN_NAMES.iter().any(|name| segment.eq_ignore_ascii_case(name)) {
+        return true;
+    }
+    let Some(dot) = segment.rfind('.') else {
+        return false;
+    };
+    let ext = &segment[dot + 1..];
+    dot > 0
+        && (1..=10).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && !ext.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Validate one candidate and return the file it names, or `None`.
+pub fn local_target(raw: &str, context: PathContext) -> Option<LocalTarget> {
+    let mut text = if context == PathContext::Code { raw.trim() } else { raw };
+    if text.is_empty() || text.len() > MAX_PATH_CHARS * 4 + 64 || text.chars().count() > MAX_PATH_CHARS + 64 {
+        return None;
+    }
+    if text.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+        return None;
+    }
+    let mut decode = context == PathContext::Href;
+    let mut uri_path = String::new();
+    if starts_with_ci(text, "file:") {
+        let rest = &text[5..];
+        let local = if let Some(r) = rest.strip_prefix("///") {
+            r
+        } else if let Some(after) = rest.strip_prefix("//") {
+            let end = after.find(['/', '\\']).unwrap_or(after.len());
+            if !after[..end].eq_ignore_ascii_case("localhost") {
+                return None; // file://host/... names a remote share.
+            }
+            after[end..].strip_prefix(['/', '\\'])?
+        } else {
+            rest.strip_prefix('/')?
+        };
+        if !has_drive_prefix(local.as_bytes()) {
+            uri_path.push('/');
+        }
+        uri_path.push_str(local);
+        text = &uri_path;
+        decode = true;
+    }
+    let decoded;
+    if context == PathContext::Href && text.contains('?') {
+        return None;
+    }
+    let (located, line, column) = split_location(text);
+    let mut path = located;
+    if context == PathContext::Href && line == 0 {
+        // `docs/guide.md#section` opens the document.
+        if let Some(hash) = path.find('#') {
+            path = &path[..hash];
+        }
+    }
+    if decode {
+        decoded = percent_decode(path)?;
+        path = &decoded;
+        if path.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+            return None;
+        }
+    }
+    if path.is_empty() || path.chars().count() > MAX_PATH_CHARS || is_remote_or_device_path(path) {
+        return None;
+    }
+    let b = path.as_bytes();
+    let drive = has_drive_prefix(b);
+    if !drive && b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return None; // `C:foo` is relative to the drive's current directory.
+    }
+    let posix_root = b[0] == b'/';
+    if b[0] == b'\\' || b[0] == b'~' {
+        return None;
+    }
+    let absolute = drive || posix_root;
+    let start = if drive { 3 } else if posix_root { 1 } else { 0 };
+    let rest = &path[start..];
+    if rest.contains(':') || rest.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*')) {
+        return None;
+    }
+    let spaced = rest.chars().any(char::is_whitespace);
+    if spaced && (context == PathContext::Bare || (context == PathContext::Code && !absolute)) {
+        return None;
+    }
+    let mut segments = 0usize;
+    let mut first = "";
+    let mut last = "";
+    for segment in rest.split(is_sep) {
+        if segment.is_empty() {
+            return None;
+        }
+        if segment != "." && segment != ".." {
+            if segment.ends_with(' ') || segment.ends_with('.') || segment.starts_with(char::is_whitespace) {
+                return None;
+            }
+            if is_reserved_device_name(segment) {
+                return None;
+            }
+        }
+        if segments == 0 {
+            first = segment;
+        }
+        last = segment;
+        segments += 1;
+    }
+    if !has_file_extension(last) {
+        return None;
+    }
+    if !absolute && segments >= 2 && first.find('.').is_some_and(|dot| dot > 0) {
+        // `example.com/a.html` is a web address without a scheme, not a file.
+        return None;
+    }
+    if !absolute && segments == 1 && last.rsplit('.').next().is_some_and(|ext| {
+        WEB_SUFFIXES.iter().any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    }) {
+        // A bare `example.com` stays text, as plain domains do since #83.
+        return None;
+    }
+    if context == PathContext::Bare && !absolute && segments < 2 {
+        return None;
+    }
+    Some(LocalTarget { path: path.to_string(), line, column })
+}
+
+#[inline]
+fn is_path_token_sep(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '<' | '>' | '"' | '\'' | '`' | '|' | ',' | ';' | '，' | '。' | '；' | '！' | '？' | '、' | '：'
+                | '【' | '】' | '《' | '》' | '（' | '）' | '「' | '」' | '『' | '』'
+        )
+}
+
+fn trim_path_token(src: &str, mut start: usize, mut end: usize) -> (usize, usize) {
+    while start < end {
+        let ch = src[start..end].chars().next().unwrap();
+        if matches!(ch, '(' | '[' | '{') {
+            start += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    // Count brackets once so a run of closing brackets trims in linear time.
+    let mut counts = [0usize; 6];
+    for &b in &src.as_bytes()[start..end] {
+        if let Some(slot) = b"()[]{}".iter().position(|&c| c == b) {
+            counts[slot] += 1;
+        }
+    }
+    while end > start {
+        let ch = src[start..end].chars().next_back().unwrap();
+        if matches!(ch, '.' | ':' | '!' | '?') {
+            end -= ch.len_utf8();
+        } else if let Some(slot) = b")]}".iter().position(|&c| c as char == ch) {
+            let (open, close) = (counts[slot * 2], counts[slot * 2 + 1]);
+            if close > open {
+                counts[slot * 2 + 1] -= 1;
+                end -= 1;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    (start, end)
+}
+
+/// A local path found in plain reply text, with Python and Qt offsets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathSpan {
+    pub char_start: u32,
+    pub char_end: u32,
+    pub utf16_start: u32,
+    pub utf16_end: u32,
+    pub target: LocalTarget,
+}
+
+fn bare_path_candidate(token: &str) -> bool {
+    !(starts_with_ci(token, "http://") || starts_with_ci(token, "https://") || starts_with_ci(token, "www."))
+        && (token.contains('/') || token.contains('\\') || starts_with_ci(token, "file:"))
+}
+
+/// Find local file paths written as plain text (outside fenced code).
+pub fn scan_paths(src: &str) -> Vec<PathSpan> {
+    let bytes = src.as_bytes();
+    if !bytes.iter().any(|&b| b == b'/' || b == b'\\') {
+        return Vec::new();
+    }
+    let fences = fenced_byte_ranges(src);
+    let mut found: Vec<(usize, usize, LocalTarget)> = Vec::new();
+    let mut line_start = 0usize;
+    while line_start <= src.len() {
+        let line_end = src[line_start..].find('\n').map_or(src.len(), |p| line_start + p);
+        let line = &src[line_start..line_end];
+        let scan = (line.contains('/') || line.contains('\\'))
+            && (line.len() <= MAX_PATH_LINE_CHARS || line.chars().count() <= MAX_PATH_LINE_CHARS);
+        if scan {
+            let mut on_line = 0usize;
+            let mut token: Option<usize> = None;
+            // After `C:\示例` (a drive path cut at a space), `项目\报告.pdf` is the rest
+            // of that path, not a workspace file: skip relative candidates until
+            // punctuation, the line end, or another accepted path.
+            let mut after_cut_drive = false;
+            let mut visit = |a: usize, b: usize, found: &mut Vec<(usize, usize, LocalTarget)>, after_cut_drive: &mut bool| {
+                if on_line >= MAX_PATHS_PER_LINE || b - a > MAX_PATH_CHARS * 4 + 64 {
+                    return;
+                }
+                let (s, e) = trim_path_token(src, a, b);
+                if s >= e || !bare_path_candidate(&src[s..e]) || overlaps(&fences, s, e) {
+                    return;
+                }
+                match local_target(&src[s..e], PathContext::Bare) {
+                    Some(target) => {
+                        let relative = !has_drive_prefix(target.path.as_bytes()) && !target.path.starts_with('/');
+                        if relative && *after_cut_drive {
+                            return;
+                        }
+                        found.push((s, e, target));
+                        on_line += 1;
+                        *after_cut_drive = false;
+                    }
+                    None => {
+                        if has_drive_prefix(&src.as_bytes()[s..e]) {
+                            *after_cut_drive = true;
+                        }
+                    }
+                }
+            };
+            for (off, ch) in line.char_indices() {
+                let idx = line_start + off;
+                if is_path_token_sep(ch) {
+                    if let Some(st) = token.take() {
+                        visit(st, idx, &mut found, &mut after_cut_drive);
+                    }
+                    if !ch.is_whitespace() {
+                        after_cut_drive = false;
+                    }
+                } else if token.is_none() {
+                    token = Some(idx);
+                }
+            }
+            if let Some(st) = token {
+                visit(st, line_end, &mut found, &mut after_cut_drive);
+            }
+        }
+        line_start = line_end + 1;
+    }
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(found.len());
+    let mut byte_pos = 0usize;
+    let mut char_pos = 0u32;
+    let mut utf16_pos = 0u32;
+    let advance = |target: usize, byte_pos: &mut usize, char_pos: &mut u32, utf16_pos: &mut u32| {
+        if target > *byte_pos {
+            for ch in src[*byte_pos..target].chars() {
+                *char_pos += 1;
+                *utf16_pos += ch.len_utf16() as u32;
+            }
+            *byte_pos = target;
+        }
+    };
+    for (a, b, target) in found {
+        advance(a, &mut byte_pos, &mut char_pos, &mut utf16_pos);
+        let (cs, us) = (char_pos, utf16_pos);
+        advance(b, &mut byte_pos, &mut char_pos, &mut utf16_pos);
+        out.push(PathSpan { char_start: cs, char_end: char_pos, utf16_start: us, utf16_end: utf16_pos, target });
+    }
+    out
+}
+
+fn push_target_json(out: &mut String, target: &LocalTarget) {
+    out.push('[');
+    crate::markdown::push_json_str(out, &target.path);
+    out.push(',');
+    out.push_str(&target.line.to_string());
+    out.push(',');
+    out.push_str(&target.column.to_string());
+    out.push(']');
+}
+
+/// `[[char_start, char_end, utf16_start, utf16_end, [path, line, column]], ...]`
+pub fn scan_paths_json(src: &str) -> String {
+    let spans = scan_paths(src);
+    let mut out = String::with_capacity(2 + spans.len() * 64);
+    out.push('[');
+    for (idx, span) in spans.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        for value in [span.char_start, span.char_end, span.utf16_start, span.utf16_end] {
+            out.push_str(&value.to_string());
+            out.push(',');
+        }
+        push_target_json(&mut out, &span.target);
+        out.push(']');
+    }
+    out.push(']');
+    out
+}
+
+/// `[path, line, column]` or `null`.
+pub fn local_target_json(raw: &str, context: PathContext) -> String {
+    match local_target(raw, context) {
+        Some(target) => {
+            let mut out = String::new();
+            push_target_json(&mut out, &target);
+            out
+        }
+        None => "null".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn path_texts(text: &str) -> Vec<(String, String, u32, u32)> {
+        scan_paths(text)
+            .iter()
+            .map(|s| {
+                let matched: String = text.chars().skip(s.char_start as usize).take((s.char_end - s.char_start) as usize).collect();
+                (matched, s.target.path.clone(), s.target.line, s.target.column)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bare_paths_need_a_separator_and_an_extension() {
+        let text = "已修改 src/app.py:12 和 C:\\工作\\报告.md:3:7，另见 ./docs/说明.txt。\n\
+                    a/b、1/2、and/or、TCP/IP、C:\\x\\y、example.com/a.html、v1.2/notes.md 都是普通文字。";
+        assert_eq!(
+            path_texts(text),
+            vec![
+                ("src/app.py:12".into(), "src/app.py".into(), 12, 0),
+                ("C:\\工作\\报告.md:3:7".into(), "C:\\工作\\报告.md".into(), 3, 7),
+                ("./docs/说明.txt".into(), "./docs/说明.txt".into(), 0, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn path_offsets_count_python_scalars_and_qt_utf16_units() {
+        let text = "😀 见 C:/repo/main.rs:42";
+        let spans = scan_paths(text);
+        assert_eq!(spans.len(), 1);
+        assert_eq!((spans[0].char_start, spans[0].utf16_start), (4, 5));
+        assert_eq!((spans[0].char_end, spans[0].utf16_end), (22, 23));
+    }
+
+    #[test]
+    fn remote_and_device_paths_are_never_linked() {
+        for bad in [
+            "\\\\host\\share\\a.pdf",
+            "//host/share/a.pdf",
+            "\\/host/share/a.pdf",
+            "/\\host\\share\\a.pdf",
+            "\\\\?\\C:\\x\\a.pdf",
+            "\\\\.\\C:\\x\\a.pdf",
+            "\\\\?\\UNC\\host\\share\\a.pdf",
+            "\\??\\C:\\x\\a.pdf",
+            "file://host/share/a.pdf",
+            "file:////host/share/a.pdf",
+            "file://localhost//host/share/a.pdf",
+        ] {
+            assert!(scan_paths(bad).is_empty(), "plain text must not link {bad}");
+            for context in [PathContext::Bare, PathContext::Code, PathContext::Href] {
+                assert_eq!(local_target(bad, context), None, "{context:?} must reject {bad}");
+            }
+        }
+        assert!(is_remote_or_device_path("\\\\host\\share"));
+        assert!(is_remote_or_device_path("//host"));
+        assert!(!is_remote_or_device_path("C:\\x"));
+    }
+
+    #[test]
+    fn rejects_drive_relative_streams_devices_and_odd_names() {
+        for bad in [
+            "C:foo\\a.py", "C:\\x\\a.py:stream", "C:\\x\\CON.txt", "src/nul.py", "src/lpt1.md", "\\x\\a.py",
+            "~/a.py", "src/a?.py", "src/a*.py", "src/a .py", "src/a./b.py", "src//a.py", "src/", "mailto:a/b.py",
+            "javascript:a/b.js", "C:\\x\\0.9.0", "src/archive.123",
+        ] {
+            assert_eq!(local_target(bad, PathContext::Bare), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn inline_code_allows_bare_names_and_spaced_absolute_paths() {
+        let target = |raw| local_target(raw, PathContext::Code).map(|t| (t.path, t.line, t.column));
+        assert_eq!(target("README.md"), Some(("README.md".into(), 0, 0)));
+        assert_eq!(target(" app/qml/Main.qml#L946 "), Some(("app/qml/Main.qml".into(), 946, 0)));
+        assert_eq!(target("C:\\示例 项目\\数据 表.xlsx"), Some(("C:\\示例 项目\\数据 表.xlsx".into(), 0, 0)));
+        assert_eq!(target("tests/test_x.py#L10C3-L20"), Some(("tests/test_x.py".into(), 10, 3)));
+        assert_eq!(target("src/a.rs:5-9"), Some(("src/a.rs".into(), 5, 0)));
+        assert_eq!(target("python scripts/build.py"), None);
+        assert_eq!(target("0.9.0"), None);
+        assert_eq!(target("deepseek-v4-flash"), None);
+    }
+
+    #[test]
+    fn markdown_destinations_decode_file_uris_and_drop_fragments() {
+        let target = |raw| local_target(raw, PathContext::Href).map(|t| (t.path, t.line, t.column));
+        assert_eq!(target("file:///C:/%E7%A4%BA%E4%BE%8B%20%E9%A1%B9%E7%9B%AE/a.pdf"), Some(("C:/示例 项目/a.pdf".into(), 0, 0)));
+        assert_eq!(target("file://localhost/C:/x/a.pdf"), Some(("C:/x/a.pdf".into(), 0, 0)));
+        assert_eq!(target("file:///home/u/a.md"), Some(("/home/u/a.md".into(), 0, 0)));
+        assert_eq!(target("docs/guide.md#install"), Some(("docs/guide.md".into(), 0, 0)));
+        assert_eq!(target("docs/guide.md#L7"), Some(("docs/guide.md".into(), 7, 0)));
+        assert_eq!(target("README.md?x=1"), None);
+        assert_eq!(target("file:///C:/x/a%00.pdf"), None);
+        assert_eq!(target("file:///C:/x/a%zz.pdf"), None);
+    }
+
+    #[test]
+    fn a_drive_path_cut_at_a_space_links_no_fragment() {
+        let text = "见 C:\\示例 项目\\报告.pdf 以外的 C:\\work\\report.pdf:3，以及 src/a.py";
+        let paths: Vec<String> = path_texts(text).into_iter().map(|t| t.0).collect();
+        assert_eq!(paths, vec!["C:\\work\\report.pdf:3".to_string(), "src/a.py".to_string()]);
+    }
+
+    #[test]
+    fn bare_file_uri_and_fenced_code() {
+        let text = "见 file:///C:/x/a.pdf\n```\nsrc/in_fence.py\n```\nsrc/after.py";
+        let paths: Vec<String> = path_texts(text).into_iter().map(|t| t.1).collect();
+        assert_eq!(paths, vec!["C:/x/a.pdf".to_string(), "src/after.py".to_string()]);
+    }
+
+    #[test]
+    fn long_lines_and_dense_lines_stay_bounded() {
+        let long = format!("{} src/a.py", "x".repeat(MAX_PATH_LINE_CHARS));
+        assert!(scan_paths(&long).is_empty());
+        let dense = (0..20).map(|i| format!("src/f{i}.py")).collect::<Vec<_>>().join(" ");
+        assert_eq!(scan_paths(&dense).len(), MAX_PATHS_PER_LINE);
+        let deep = format!("src/{}a.py", "d/".repeat(600));
+        assert!(scan_paths(&deep).is_empty());
+        let slashes = "/".repeat(200_000);
+        assert!(scan_paths(&slashes).is_empty());
+        let parens = format!("src/a.py{}", ")".repeat(1500));
+        assert_eq!(scan_paths(&parens).len(), 1);
+    }
+
+    #[test]
+    fn web_links_are_left_to_the_web_scanner() {
+        assert!(scan_paths("https://example.com/a.py www.example.com/x/b.md").is_empty());
+    }
 
     #[test]
     fn recognizes_explicit_urls_with_emoji_utf16_offsets() {

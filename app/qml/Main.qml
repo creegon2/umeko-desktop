@@ -477,9 +477,17 @@ ApplicationWindow {
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
-        if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
+        const kind = info.path && info.kind !== "image" ? backend.previewKind(info.path, info.kind || "") : ""
+        if (kind) { previewChatDocument(kind === info.kind ? info : Object.assign({}, info, {kind: kind})); return }
         if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
         else backend.openChatboxPath(item.path, false)
+    }
+    // A file named in reply text: preview it, view the image, or show it in its folder.
+    function openConversationFile(link, conversation) {
+        const item = backend.openConversationFile(link.target)
+        if (item.action === "preview") previewChatDocument(item, "", conversation)
+        else if (item.action === "image") imageViewer.show(item, [item])
+        else if (item.action === "reveal") backend.openChatboxPath(item.path, true)
     }
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
     readonly property bool conversationVisible: page === "chat" && !coworkEmpty && visible && visibility !== Window.Minimized && active

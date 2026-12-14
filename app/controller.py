@@ -1166,6 +1166,78 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if url:
             QDesktopServices.openUrl(QUrl(url))
 
+    @Slot(str, str, result=str)
+    def previewKind(self, path, kind):
+        """Right-pane preview kind for a file, from its name only: '' when it cannot be previewed."""
+        from .document_preview import document_kind
+        suffix = Path(path).suffix.lower()
+        if kind in ('', 'auto', 'file', 'xlsx', 'pdf') and suffix in ('.xlsx', '.pdf'):
+            # The PDF view is a WebEngine page; without it the file opens as before.
+            return 'xlsx' if suffix == '.xlsx' else 'pdf' if self.webviewAvailable else ''
+        return document_kind(path, kind)
+
+    def _conversation_file(self, raw):
+        """Resolve a file named in reply text without touching the disk; None if refused.
+
+        UNC and device paths are refused before any filesystem call, so Windows never
+        contacts a remote host for them. Relative paths resolve against the session
+        workspace; remote-workspace sessions do not open local files.
+        """
+        from .conversation_links import is_remote_or_device_path
+        # Targets come from the link scanner: a drive colon at most, never a URL scheme.
+        if (not isinstance(raw, str) or not raw or any(c in raw for c in '\0\r\n') or ':' in raw[2:]
+                or is_remote_or_device_path(raw)):
+            return None
+        workspace = self._view.workspace or self.store.data["workspace"]
+        if self._remote_project_for_workspace(workspace):
+            return None
+        path = Path(raw)
+        if not path.is_absolute():
+            if raw.startswith(('/', '\\')) or not workspace or is_remote_or_device_path(workspace):
+                return None
+            path = Path(workspace) / path
+        resolved = os.path.normpath(str(path))
+        return None if is_remote_or_device_path(resolved) else Path(resolved)
+
+    @Slot(str, result=str)
+    def conversationFilePath(self, raw):
+        path = self._conversation_file(raw)
+        return str(path) if path is not None else ''
+
+    @Slot(str, result='QVariantMap')
+    def openConversationFile(self, raw):
+        """Decide how a reply link opens: preview, image viewer, or its folder.
+
+        A path written by the model is never handed to its own program.
+        """
+        path = self._conversation_file(raw)
+        if path is None:
+            return {}
+        try:
+            exists, folder = path.exists(), path.is_dir()
+        except OSError:
+            exists = folder = False
+        if not exists:
+            self.toast.emit("文件已移动或不存在")
+            return {}
+        if folder:
+            return {'action': 'reveal', 'path': str(path)}
+        kind = self.previewKind(str(path), '')
+        html = path.suffix.lower() in ('.html', '.htm')
+        if kind and not (html and self.store.data['desktop']['webDisplay'] == 'external'):
+            return {'action': 'preview', 'path': str(path), 'kind': kind, 'title': path.name}
+        if not html:
+            info = self.chatboxFileInfo(str(path))
+            if info.get('kind') == 'image' and info.get('preview'):
+                return {**info, 'action': 'image'}
+        return {'action': 'reveal', 'path': str(path)}
+
+    @Slot(str)
+    def revealConversationFile(self, raw):
+        path = self._conversation_file(raw)
+        if path is not None:
+            self.openChatboxPath(str(path), True)
+
     @Slot(str, bool, int, result=str)
     def renderMarkdownHtml(self, text, dark, base_px):
         from . import native_core

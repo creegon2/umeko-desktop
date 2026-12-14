@@ -80,7 +80,7 @@ def offscreen_suite():
                            "fontScale": 1.0,
                            "themeStyle": {"base": "light", "colors": {}},
                            "config": {"theme": "light"}, "lineSpacing": "standard",
-                           "messageText": "", "tools": []}
+                           "messageText": "", "tools": [], "remote": {}, "native": False}
             self.calls = []
 
         language = Property(str, lambda self: self.values["language"], notify=changed)
@@ -93,6 +93,7 @@ def offscreen_suite():
         tools = Property("QVariantList", lambda self: self.values["tools"], notify=changed)
         messageCount = Property(int, lambda self: 1, constant=True)
         messageModel = Property("QVariantMap", lambda self: {"paged": False}, constant=True)
+        activeRemoteWorkspace = Property("QVariantMap", lambda self: self.values["remote"], notify=changed)
 
         def update(self, **values):
             self.values.update(values)
@@ -107,6 +108,25 @@ def offscreen_suite():
         def copy(self, value):
             self.calls.append(("copy", value))
 
+        @Slot(str, int)
+        def openFileRecorder(self, target, line):
+            self.calls.append(("file", target, line))
+
+        @Slot(str, result=str)
+        def conversationFilePath(self, raw):
+            return "resolved:" + raw
+
+        @Slot(str)
+        def revealConversationFile(self, raw):
+            self.calls.append(("reveal", raw))
+
+        @Slot(str, bool, int, result=str)
+        def renderMarkdownHtml(self, text, dark, base_px):
+            if not self.values["native"]:
+                return ""
+            from app import native_core
+            return native_core.render_markdown_html(text, bool(dark), int(base_px)) or ""
+
         @Slot(int, result="QVariantMap")
         def displayMessage(self, index):
             return {"role": "assistant", "text": self.values["messageText"]}
@@ -117,6 +137,7 @@ import "QML_DIRECTORY" as Umeko
 ApplicationWindow {
     width: 900; height: 680; visible: true; color: Umeko.Theme.bg
     title: "Conversation link fixture"
+    function openConversationFile(link, conversation) { backend.openFileRecorder(link.target, link.line || 0) }
     function linkAtOffset(editor, offset) {
         const r = editor.positionToRectangle(offset)
         return editor.conversationLinkAt(r.x + 1, r.y + r.height / 2)
@@ -253,11 +274,17 @@ ApplicationWindow {
                     anchors = h.anchors(editor)
                     # Qt's Markdown importer supplies http for reply www
                     # anchors; plain tool-output scanning supplies https.
-                    www_target = ("http://www.example.org/guide" if editor.objectName() == "selectText_0_0"
-                                  else "https://www.example.org/guide")
-                    self.assertEqual([row["info"]["target"] for row in anchors], [
+                    reply = editor.objectName() == "selectText_0_0"
+                    www_target = "http://www.example.org/guide" if reply else "https://www.example.org/guide"
+                    # Reply text links only `src/app.py:12`: it has a folder and a
+                    # file extension. Slashes in prose, bare names and domains stay
+                    # text (#81). Tool output keeps web links only.
+                    files = ["src/app.py"] if reply else []
+                    self.assertEqual([row["info"]["target"] for row in anchors], files + [
                         "http://example.com/http", "https://example.com/https", www_target])
-                    self.assertEqual([row["info"]["kind"] for row in anchors], ["url"] * 3)
+                    self.assertEqual([row["info"]["kind"] for row in anchors], ["file"] * len(files) + ["url"] * 3)
+                    if reply:
+                        self.assertEqual((anchors[0]["text"], anchors[0]["info"]["line"]), ("src/app.py:12", 12))
 
         def test_assistant_web_inline_code_and_fenced_code(self):
             h = self.h
@@ -271,18 +298,68 @@ ApplicationWindow {
             self.assertEqual(h.anchors(code), [])
             self.assertEqual(h.document(code).toPlainText().strip(), "main.py https://example.com/fenced")
 
-        def test_markdown_web_anchors_remain_and_local_unsafe_targets_are_stripped(self):
+        def test_markdown_web_and_local_file_anchors_and_unsafe_targets_are_stripped(self):
             h = self.h
-            h.backend.update(messageText=("[HTTP](http://example.com/http) [HTTPS](https://example.com/https) "
-                "[WWW](www.example.org/guide) [Local](src/app.py:12) [File](file:///tmp/readme) "
-                "[Unsafe](javascript:alert) [Bare](example.com)"))
+            for native in (False, True):
+                with self.subTest(native=native):
+                    # Qt's Markdown importer keeps `www.` anchors; the Rust renderer
+                    # keeps only http(s), `#` and local files.
+                    h.backend.update(native=native, messageText=(
+                        "[HTTP](http://example.com/http) [HTTPS](https://example.com/https) "
+                        "[WWW](www.example.org/guide) [Local](src/app.py:12) [File](file:///C:/work/readme.md) "
+                        "[Share](//host/share/a.md) [Unsafe](javascript:alert) [Bare](example.com)"
+                        + (" Rust" if native else " Qt")))
+                    editor = h.prose()
+                    anchors = h.anchors(editor)
+                    www = not native
+                    self.assertEqual([row["text"] for row in anchors],
+                                     ["HTTP", "HTTPS"] + (["WWW"] if www else []) + ["Local", "File"])
+                    self.assertEqual([row["info"]["kind"] for row in anchors],
+                                     ["url"] * (3 if www else 2) + ["file", "file"])
+                    self.assertEqual([row["info"]["target"] for row in anchors[-2:]], ["src/app.py", "C:/work/readme.md"])
+                    for label in ("Share", "Unsafe", "Bare"):
+                        self.assertIn(label, h.document(editor).toPlainText())
+
+        def test_reply_file_links_open_through_the_window_and_offer_card_actions(self):
+            h = self.h
+            h.backend.update(native=True, messageText=(
+                "已修改 `app/qml/Main.qml#L946`，报告在 C:\\示例 项目\\报告.pdf 以外的 C:\\work\\report.pdf:3。\n\n"
+                "共享 \\\\host\\share\\a.md 和 //host/share/b.md 以及 a/b、1/2 都保持普通文字。"))
             editor = h.prose()
             anchors = h.anchors(editor)
-            self.assertEqual([row["info"]["target"] for row in anchors], [
-                "http://example.com/http", "https://example.com/https", "https://www.example.org/guide"])
-            self.assertEqual([row["text"] for row in anchors], ["HTTP", "HTTPS", "WWW"])
-            for label in ("Local", "File", "Unsafe", "Bare"):
-                self.assertIn(label, h.document(editor).toPlainText())
+            self.assertEqual([(row["text"], row["info"]["kind"], row["info"]["target"], row["info"]["line"]) for row in anchors], [
+                ("app/qml/Main.qml#L946", "file", "app/qml/Main.qml", 946),
+                ("C:\\work\\report.pdf:3", "file", "C:\\work\\report.pdf", 3)])
+            selection = h.find("chatSelection")
+
+            def route(row, button):
+                point = qml_call(h.window, "selectionPoint", editor, row["position"] + 2)
+                self.assertTrue(qml_call(selection, "rememberLink", point.x(), point.y()))
+                self.assertTrue(qml_call(selection, "activateLink", point.x(), point.y(), button, 0))
+                settle()
+
+            route(anchors[0], 1)
+            route(anchors[1], 1)
+            self.assertEqual(h.backend.calls, [("file", "app/qml/Main.qml", 946), ("file", "C:\\work\\report.pdf", 3)])
+            route(anchors[1], 2)
+            menu = h.find("conversationLinkMenu", selection)
+            self.assertTrue(menu.property("visible"))
+            visible = {name: h.find(name, menu).property("visible") for name in (
+                "copyConversationUrl", "openConversationFile", "copyConversationPath", "revealConversationFile")}
+            self.assertEqual(visible, {"copyConversationUrl": False, "openConversationFile": True,
+                                       "copyConversationPath": True, "revealConversationFile": True})
+            for name in ("copyConversationPath", "revealConversationFile", "openConversationFile"):
+                QMetaObject.invokeMethod(h.find(name, menu), "triggered", Qt.DirectConnection)
+                settle()
+            self.assertEqual(h.backend.calls[2:], [("copy", "resolved:C:\\work\\report.pdf"),
+                                                   ("reveal", "C:\\work\\report.pdf"),
+                                                   ("file", "C:\\work\\report.pdf", 3)])
+
+        def test_remote_workspace_replies_keep_paths_as_text(self):
+            h = self.h
+            h.backend.update(native=True, remote={"host": "build-server", "remotePath": "/srv/app"},
+                             messageText="修改了 src/app.py:12 和 https://example.com/guide")
+            self.assertEqual([row["info"]["kind"] for row in h.anchors(h.prose())], ["url"])
 
         def test_left_and_context_web_actions_use_recorders(self):
             h = self.h
@@ -352,7 +429,8 @@ ApplicationWindow {
             self.assertFalse(any(row["href"].startswith("umeko-conversation:")
                                  for row in streaming_anchors))
             h.backend.update(busy=False)
-            self.assertEqual(len(h.anchors(editor)), 1)
+            # `app.py:12` in inline code names a workspace file; the URL stays a web link.
+            self.assertEqual([row["info"]["kind"] for row in h.anchors(editor)], ["file", "url"])
             self.assertEqual(appearance(), before)
 
         def test_theme_updates_link_accent_without_font_size_change(self):

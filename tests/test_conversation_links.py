@@ -25,9 +25,9 @@ class ConversationLinksTests(unittest.TestCase):
         self.assertEqual([text[link.start:link.end] for link in links], [
             "https://example.com/a?q=1#part", "http://localhost:8123", "www.example.org"])
 
-    def test_link_record_has_only_web_span_and_target_fields(self):
+    def test_link_record_has_span_target_and_location_fields(self):
         self.assertEqual([field.name for field in fields(ConversationLink)],
-                         ["start", "end", "kind", "target"])
+                         ["start", "end", "kind", "target", "line", "column"])
         self.assertEqual(recognize_links("www.example.com"), [
             ConversationLink(0, 15, "url", "https://www.example.com")])
 

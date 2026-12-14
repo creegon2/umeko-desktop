@@ -251,7 +251,7 @@ pub fn split_blocks_json(text: &str, markdown: bool, compact: bool) -> String {
     out
 }
 
-fn push_json_str(out: &mut String, s: &str) {
+pub(crate) fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -672,7 +672,10 @@ fn render_inline(out: &mut String, text: &str, style: HtmlStyle, in_heading: boo
             if let Some((label, href, consumed)) = parse_md_link(&text[i..]) {
                 let safe = href.starts_with("http://")
                     || href.starts_with("https://")
-                    || href.starts_with('#');
+                    || href.starts_with('#')
+                    // A local file keeps its anchor; TextLinks validates it
+                    // again and opens it in the preview when clicked.
+                    || crate::links::local_target(href, crate::links::PathContext::Href).is_some();
                 if safe {
                     out.push_str("<a href=\"");
                     escape_html(out, href);
@@ -850,6 +853,15 @@ fn parse_md_link(s: &str) -> Option<(&str, &str, usize)> {
         return None;
     }
     let label = &s[1..i];
+    // CommonMark pointy destination `[label](<C:\a b\c.pdf>)` may contain spaces.
+    if bytes.get(i + 2) == Some(&b'<') {
+        let inner = i + 3;
+        let close = s[inner..].find(['>', '<', '\n', '\r'])? + inner;
+        if bytes[close] != b'>' || bytes.get(close + 1) != Some(&b')') || close == inner {
+            return None;
+        }
+        return Some((label, &s[inner..close], close + 2));
+    }
     let mut j = i + 2;
     let mut pdepth = 0usize;
     while j < bytes.len() {
@@ -1181,6 +1193,21 @@ mod tests {
         assert!(html.contains("<table "));
         assert!(html.contains("<th align=\"right\""));
         assert!(html.contains("<b>1</b>"));
+    }
+
+    #[test]
+    fn local_file_links_keep_controlled_anchors() {
+        let html = render_markdown_html(
+            "[报告](C:\\示例\\报告.pdf) [说明](<C:\\示例 项目\\说明.md>) [代码](src/app.py#L3) \
+             [共享](\\\\host\\share\\a.pdf) [脚本](javascript:alert(1)) [旧](file://host/a.md)",
+            false,
+            13,
+        );
+        assert!(html.contains("<a href=\"C:\\示例\\报告.pdf\">报告</a>"), "{html}");
+        assert!(html.contains("<a href=\"C:\\示例 项目\\说明.md\">说明</a>"), "{html}");
+        assert!(html.contains("<a href=\"src/app.py#L3\">代码</a>"), "{html}");
+        assert!(!html.contains("host"), "{html}");
+        assert!(!html.contains("javascript"), "{html}");
     }
 
     #[test]

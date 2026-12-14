@@ -194,6 +194,13 @@ def _library():
             lib.umeko_core_classify_diff_lines.restype = ctypes.c_bool
             lib.umeko_core_diff_free.argtypes = [ctypes.c_void_p]
             lib.umeko_core_diff_free.restype = None
+        if hasattr(lib, 'umeko_core_scan_paths'):
+            lib.umeko_core_scan_paths.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_BytesView)]
+            lib.umeko_core_scan_paths.restype = ctypes.c_bool
+            lib.umeko_core_local_target.argtypes = [
+                ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint8, ctypes.POINTER(_BytesView),
+            ]
+            lib.umeko_core_local_target.restype = ctypes.c_bool
     except AttributeError as exc:
         native_diagnostics.record_fallback(
             'umeko-core',
@@ -411,6 +418,58 @@ def is_code_path(text: str):
     except (OSError, ValueError, TypeError, ctypes.ArgumentError) as exc:
         _trip_runtime_fallback('is_code_path', f'{type(exc).__name__}: {exc}', f'text_len={len(text)}')
         return None
+
+
+_UNAVAILABLE = object()
+
+
+def _json_call(op: str, symbol: str, text: str, *args):
+    """Call a JSON-returning export; `_UNAVAILABLE` when Python must fall back."""
+    lib = _library()
+    if lib is None or not hasattr(lib, symbol) or not hasattr(lib, 'umeko_core_bytes_free'):
+        return _UNAVAILABLE
+    src = _encode_utf8(text)
+    if src is None:
+        return _UNAVAILABLE
+    view = _BytesView()
+    try:
+        ok = getattr(lib, symbol)(src, len(src), *args, ctypes.byref(view))
+    except (OSError, ValueError, TypeError, ctypes.ArgumentError) as exc:
+        _trip_runtime_fallback(op, f'{type(exc).__name__}: {exc}', f'text_len={len(text)}')
+        return _UNAVAILABLE
+    if not ok:
+        _trip_runtime_fallback(op, 'Rust FFI call returned false', f'text_len={len(text)}')
+        return _UNAVAILABLE
+    try:
+        return json.loads(ctypes.string_at(view.data, view.len).decode('utf-8'))
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        _trip_runtime_fallback(op, f'{type(exc).__name__}: {exc}', f'text_len={len(text)}')
+        return _UNAVAILABLE
+    finally:
+        if view.handle:
+            try:
+                lib.umeko_core_bytes_free(view.handle)
+            except OSError:
+                pass
+
+
+def scan_paths(text: str):
+    """Local file paths in plain text: `(char_start, char_end, utf16_start, utf16_end, (path, line, column))`, or None."""
+    found = _json_call('scan_paths', 'umeko_core_scan_paths', text)
+    if found is _UNAVAILABLE:
+        return None
+    return [(cs, ce, us, ue, (target[0], target[1], target[2])) for cs, ce, us, ue, target in found]
+
+
+PATH_CONTEXTS = {'bare': 0, 'code': 1, 'href': 2}
+
+
+def local_target(text: str, context: str):
+    """Validate one link target in Rust: `(path, line, column)`, `()` if it is not a local file, or None."""
+    found = _json_call('local_target', 'umeko_core_local_target', text, PATH_CONTEXTS[context])
+    if found is _UNAVAILABLE:
+        return None
+    return () if found is None else (found[0], found[1], found[2])
 
 
 def classify_diff_lines(text: str):

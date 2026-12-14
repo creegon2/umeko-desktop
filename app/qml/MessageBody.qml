@@ -58,6 +58,7 @@ Column {
                 SelectableText {
                     id: proseText
                     conversationLinks: true
+                    conversationFileLinks: true
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: root.blockOffset + part.index
                     // Last image shown at each formula position while this block streams.
                     property var mathHeld: ({})

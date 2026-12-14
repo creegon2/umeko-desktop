@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Umeko.Text 1.0
 
 TextEdit {
@@ -9,6 +10,8 @@ TextEdit {
     property int blockIndex: 0
     property bool conditionalSelection: false
     property bool conversationLinks: false
+    // Reply text also links local files; tool output keeps web links only.
+    property bool conversationFileLinks: false
     function conversationLinkAt(x, y) { return conversationLinks ? linkAt(x, y) : "" }
     function activateConversationLink(href, button, x, y) {
         const info = links.linkInfo(href)
@@ -21,7 +24,13 @@ TextEdit {
                 linkMenuLoader.item.link = info
                 linkMenuLoader.item.popup(x, y)
             }
-        } else backend.openConversationUrl(info.target)
+        } else if (info.kind === "file") openConversationFile(info)
+        else backend.openConversationUrl(info.target)
+    }
+    function openConversationFile(info) {
+        const window = root.Window.window
+        if (window && typeof window.openConversationFile === "function")
+            window.openConversationFile(info, root.selectionController ? root.selectionController.dataSource : null)
     }
     onLinkActivated: link => { if (conversationLinks && !selectionController) activateConversationLink(link, Qt.LeftButton, 0, 0) }
     TextLinks {
@@ -29,6 +38,7 @@ TextEdit {
         document: root.textDocument; enabled: root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible)
         active: !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive))
         color: Theme.accent
+        localPaths: root.conversationFileLinks && !(backend.activeRemoteWorkspace && backend.activeRemoteWorkspace.remotePath)
     }
     MouseArea {
         anchors.fill: parent; enabled: root.conversationLinks && !root.selectionController
@@ -42,6 +52,9 @@ TextEdit {
         id: linkMenu; objectName: "conversationLinkMenu"
         property var link: ({})
         ContextAction { objectName: "copyConversationUrl"; visible: linkMenu.link.kind === "url"; text: I18n.t("复制网址"); glyph: "copy"; onTriggered: backend.copy(linkMenu.link.target) }
+        ContextAction { objectName: "openConversationFile"; visible: linkMenu.link.kind === "file"; text: I18n.t("打开"); glyph: "external-link"; onTriggered: root.openConversationFile(linkMenu.link) }
+        ContextAction { objectName: "copyConversationPath"; visible: linkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(backend.conversationFilePath(linkMenu.link.target)) }
+        ContextAction { objectName: "revealConversationFile"; visible: linkMenu.link.kind === "file"; text: I18n.t("在文件管理器中打开"); glyph: "folder"; onTriggered: backend.revealConversationFile(linkMenu.link.target) }
     }
     }
     readOnly: true
