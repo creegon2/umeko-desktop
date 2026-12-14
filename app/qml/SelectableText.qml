@@ -25,12 +25,21 @@ TextEdit {
                 linkMenuLoader.item.popup(x, y)
             }
         } else if (info.kind === "file") openConversationFile(info)
-        else backend.openConversationUrl(info.target)
+        else openConversationUrl(info.target)
     }
     function openConversationFile(info) {
         const window = root.Window.window
         if (window && typeof window.openConversationFile === "function")
             window.openConversationFile(info, root.selectionController ? root.selectionController.dataSource : null)
+    }
+    // Web links follow 设置 → 网页打开方式, like submitted pages: the built-in
+    // pane when it is chosen and installed, the system browser otherwise.
+    function openConversationUrl(url) {
+        const window = root.Window.window
+        const settings = backend.desktopSettings
+        if (window && typeof window.previewChatWeb === "function" && settings && settings.webDisplay === "embedded" && backend.webviewAvailable)
+            window.previewChatWeb({url: url, title: ""}, root.selectionController ? root.selectionController.dataSource : null)
+        else backend.openConversationUrl(url)
     }
     onLinkActivated: link => { if (conversationLinks && !selectionController) activateConversationLink(link, Qt.LeftButton, 0, 0) }
     TextLinks {
