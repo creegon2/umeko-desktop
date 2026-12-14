@@ -26,7 +26,9 @@ Column {
             property var item: root.items[index] || ({})
             property string key: root.toolId + "_" + index
             // Text, workbooks and PDFs open in the right pane in every mode.
-            readonly property string previewKind: item.kind === "web" || !item.path ? "" : backend.previewKind(item.path, item.kind || "")
+            readonly property string previewKind: item.kind === "web" || !item.path ? ""
+                : backend.previewKind ? backend.previewKind(item.path, item.kind || "")
+                : ["markdown", "code", "text"].includes(item.kind) ? item.kind : ""
             readonly property bool previewable: previewKind !== ""
             readonly property bool inlineImage: item.kind === "image" && !!item.preview
             readonly property bool inlineAudio: item.kind === "audio" && typeof chatboxAudio !== "undefined"
