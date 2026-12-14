@@ -80,7 +80,8 @@ def offscreen_suite():
                            "fontScale": 1.0,
                            "themeStyle": {"base": "light", "colors": {}},
                            "config": {"theme": "light"}, "lineSpacing": "standard",
-                           "messageText": "", "tools": []}
+                           "messageText": "", "tools": [], "desktopSettings": {"webDisplay": "external"},
+                           "webviewAvailable": False}
             self.calls = []
 
         language = Property(str, lambda self: self.values["language"], notify=changed)
@@ -93,6 +94,8 @@ def offscreen_suite():
         tools = Property("QVariantList", lambda self: self.values["tools"], notify=changed)
         messageCount = Property(int, lambda self: 1, constant=True)
         messageModel = Property("QVariantMap", lambda self: {"paged": False}, constant=True)
+        desktopSettings = Property("QVariantMap", lambda self: self.values["desktopSettings"], notify=changed)
+        webviewAvailable = Property(bool, lambda self: self.values["webviewAvailable"], notify=changed)
 
         def update(self, **values):
             self.values.update(values)
@@ -107,6 +110,10 @@ def offscreen_suite():
         def copy(self, value):
             self.calls.append(("copy", value))
 
+        @Slot(str, bool)
+        def previewRecorder(self, url, conversation):
+            self.calls.append(("pane", url, conversation))
+
         @Slot(int, result="QVariantMap")
         def displayMessage(self, index):
             return {"role": "assistant", "text": self.values["messageText"]}
@@ -117,6 +124,7 @@ import "QML_DIRECTORY" as Umeko
 ApplicationWindow {
     width: 900; height: 680; visible: true; color: Umeko.Theme.bg
     title: "Conversation link fixture"
+    function previewChatWeb(item, conversation) { backend.previewRecorder(item.url, conversation === backend) }
     function linkAtOffset(editor, offset) {
         const r = editor.positionToRectangle(offset)
         return editor.conversationLinkAt(r.x + 1, r.y + r.height / 2)
@@ -312,6 +320,32 @@ ApplicationWindow {
             self.assertTrue(h.find("copyConversationUrl", menu).property("visible"))
             QMetaObject.invokeMethod(h.find("copyConversationUrl", menu), "triggered", Qt.DirectConnection)
             self.assertEqual(h.backend.calls[-1], ("copy", "https://example.com/guide"))
+
+        def test_web_links_follow_the_web_display_setting(self):
+            h = self.h
+            h.backend.update(messageText="main.py https://example.com/guide")
+            editor = h.prose()
+            url, = h.anchors(editor)
+            selection = h.find("chatSelection")
+
+            def click():
+                point = qml_call(h.window, "selectionPoint", editor, url["position"] + 2)
+                self.assertTrue(qml_call(selection, "rememberLink", point.x(), point.y()))
+                self.assertTrue(qml_call(selection, "activateLink", point.x(), point.y(), 1, 0))
+                settle()
+
+            # 内置网页预览: the reply's conversation opens the link in the right pane.
+            h.backend.update(desktopSettings={"webDisplay": "embedded"}, webviewAvailable=True)
+            click()
+            # Not installed yet: the system browser, as before.
+            h.backend.update(webviewAvailable=False)
+            click()
+            # 系统默认浏览器.
+            h.backend.update(desktopSettings={"webDisplay": "external"}, webviewAvailable=True)
+            click()
+            self.assertEqual(h.backend.calls, [("pane", "https://example.com/guide", True),
+                                               ("url", "https://example.com/guide"),
+                                               ("url", "https://example.com/guide")])
 
         def test_tool_detail_links_leave_raw_markdown_and_fences_intact(self):
             h = self.h
