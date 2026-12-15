@@ -702,6 +702,8 @@ pub fn local_target(raw: &str, context: PathContext) -> Option<LocalTarget> {
             path = &path[..hash];
         }
     }
+    // Judge spaces as written: `file:///C:/a%20b/x.md` is one token in prose.
+    let spaced = path.chars().any(char::is_whitespace);
     if decode {
         decoded = percent_decode(path)?;
         path = &decoded;
@@ -727,7 +729,6 @@ pub fn local_target(raw: &str, context: PathContext) -> Option<LocalTarget> {
     if rest.contains(':') || rest.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*')) {
         return None;
     }
-    let spaced = rest.chars().any(char::is_whitespace);
     if spaced && (context == PathContext::Bare || (context == PathContext::Code && !absolute)) {
         return None;
     }
@@ -765,7 +766,7 @@ pub fn local_target(raw: &str, context: PathContext) -> Option<LocalTarget> {
         // A bare `example.com` stays text, as plain domains do since #83.
         return None;
     }
-    if context == PathContext::Bare && !absolute && segments < 2 {
+    if context == PathContext::Bare && !absolute && segments < 2 && line == 0 {
         return None;
     }
     Some(LocalTarget { path: path.to_string(), line, column })
@@ -828,70 +829,149 @@ pub struct PathSpan {
 
 fn bare_path_candidate(token: &str) -> bool {
     !(starts_with_ci(token, "http://") || starts_with_ci(token, "https://") || starts_with_ci(token, "www."))
-        && (token.contains('/') || token.contains('\\') || starts_with_ci(token, "file:"))
+        && (token.contains('/') || token.contains('\\') || starts_with_ci(token, "file:") || split_location(token).1 > 0)
+}
+
+#[inline]
+fn may_hold_path(text: &str) -> bool {
+    text.bytes().any(|b| matches!(b, b'/' | b'\\' | b':' | b'#'))
+}
+
+/// `C:\示例 项目\说明.md` written in prose: spaces may sit in folder names, so a
+/// drive path that is not a file on its own continues across single spaces up to a
+/// word that holds another separator of the same kind. A name that already looks like
+/// a file, a word that starts like a new path, or more than two words without a
+/// separator ends it. Returns the longest such path.
+fn spaced_drive_path(
+    src: &str,
+    tokens: &[(usize, usize, bool)],
+    first: usize,
+    fences: &[(usize, usize)],
+) -> Option<(usize, usize, usize, LocalTarget)> {
+    let (a, b, _) = tokens[first];
+    let (s, e) = trim_path_token(src, a, b);
+    if s >= e || !has_drive_prefix(&src.as_bytes()[s..e]) || local_target(&src[s..e], PathContext::Bare).is_some() {
+        return None;
+    }
+    // The folder separators the path already uses; a word with the other kind, or
+    // one that starts like a new path, is the next path in the sentence.
+    let backslash = src[s..e].as_bytes()[2] == b'\\';
+    let mut best = None;
+    let mut words = 0usize;
+    for k in first + 1..tokens.len().min(first + 9) {
+        let gap = tokens[k - 1].1;
+        let (ks, ke, _) = tokens[k];
+        if ks != gap + 1 || src.as_bytes()[gap] != b' ' || ke - s > MAX_PATH_CHARS * 4 + 64 {
+            break;
+        }
+        let segment = src[s..gap].rfind(['/', '\\']).map_or(s, |p| s + p + 1);
+        if has_file_extension(&src[segment..gap]) {
+            break;
+        }
+        let word = &src[ks..ke];
+        if word.starts_with(['/', '\\', '.', '~']) || has_drive_prefix(word.as_bytes()) || starts_with_ci(word, "file:") {
+            break;
+        }
+        if word.contains(['/', '\\']) {
+            if word.contains(if backslash { '/' } else { '\\' }) {
+                break;
+            }
+            words = 0;
+            let (_, te) = trim_path_token(src, s, ke);
+            if overlaps(fences, s, te) {
+                break;
+            }
+            if let Some(target) = local_target(&src[s..te], PathContext::Code).filter(|t| has_drive_prefix(t.path.as_bytes())) {
+                best = Some((s, te, k, target));
+            }
+        } else {
+            words += 1;
+            if words > 2 {
+                break;
+            }
+        }
+    }
+    best
 }
 
 /// Find local file paths written as plain text (outside fenced code).
 pub fn scan_paths(src: &str) -> Vec<PathSpan> {
-    let bytes = src.as_bytes();
-    if !bytes.iter().any(|&b| b == b'/' || b == b'\\') {
+    if !may_hold_path(src) {
         return Vec::new();
     }
     let fences = fenced_byte_ranges(src);
     let mut found: Vec<(usize, usize, LocalTarget)> = Vec::new();
+    let mut tokens: Vec<(usize, usize, bool)> = Vec::new();
     let mut line_start = 0usize;
     while line_start <= src.len() {
         let line_end = src[line_start..].find('\n').map_or(src.len(), |p| line_start + p);
         let line = &src[line_start..line_end];
-        let scan = (line.contains('/') || line.contains('\\'))
-            && (line.len() <= MAX_PATH_LINE_CHARS || line.chars().count() <= MAX_PATH_LINE_CHARS);
+        let scan = may_hold_path(line) && (line.len() <= MAX_PATH_LINE_CHARS || line.chars().count() <= MAX_PATH_LINE_CHARS);
         if scan {
-            let mut on_line = 0usize;
+            // (start, end, punctuation since the previous token)
+            tokens.clear();
             let mut token: Option<usize> = None;
-            // After `C:\示例` (a drive path cut at a space), `项目\报告.pdf` is the rest
-            // of that path, not a workspace file: skip relative candidates until
-            // punctuation, the line end, or another accepted path.
-            let mut after_cut_drive = false;
-            let mut visit = |a: usize, b: usize, found: &mut Vec<(usize, usize, LocalTarget)>, after_cut_drive: &mut bool| {
-                if on_line >= MAX_PATHS_PER_LINE || b - a > MAX_PATH_CHARS * 4 + 64 {
-                    return;
-                }
-                let (s, e) = trim_path_token(src, a, b);
-                if s >= e || !bare_path_candidate(&src[s..e]) || overlaps(&fences, s, e) {
-                    return;
-                }
-                match local_target(&src[s..e], PathContext::Bare) {
-                    Some(target) => {
-                        let relative = !has_drive_prefix(target.path.as_bytes()) && !target.path.starts_with('/');
-                        if relative && *after_cut_drive {
-                            return;
-                        }
-                        found.push((s, e, target));
-                        on_line += 1;
-                        *after_cut_drive = false;
-                    }
-                    None => {
-                        if has_drive_prefix(&src.as_bytes()[s..e]) {
-                            *after_cut_drive = true;
-                        }
-                    }
-                }
-            };
+            let mut punct = false;
             for (off, ch) in line.char_indices() {
                 let idx = line_start + off;
                 if is_path_token_sep(ch) {
                     if let Some(st) = token.take() {
-                        visit(st, idx, &mut found, &mut after_cut_drive);
+                        tokens.push((st, idx, punct));
+                        punct = false;
                     }
                     if !ch.is_whitespace() {
-                        after_cut_drive = false;
+                        punct = true;
                     }
                 } else if token.is_none() {
                     token = Some(idx);
                 }
             }
             if let Some(st) = token {
-                visit(st, line_end, &mut found, &mut after_cut_drive);
+                tokens.push((st, line_end, punct));
+            }
+            let mut on_line = 0usize;
+            // After `C:\示例` that is not a path even across spaces, `项目\报告.pdf` is
+            // the rest of that path, not a workspace file: skip relative candidates
+            // until punctuation, the line end, or another accepted path.
+            let mut after_cut_drive = false;
+            let mut i = 0usize;
+            while i < tokens.len() && on_line < MAX_PATHS_PER_LINE {
+                let (a, b, punct_before) = tokens[i];
+                if punct_before {
+                    after_cut_drive = false;
+                }
+                if b - a > MAX_PATH_CHARS * 4 + 64 {
+                    i += 1;
+                    continue;
+                }
+                if let Some((s, e, last, target)) = spaced_drive_path(src, &tokens, i, &fences) {
+                    found.push((s, e, target));
+                    on_line += 1;
+                    after_cut_drive = false;
+                    i = last + 1;
+                    continue;
+                }
+                i += 1;
+                let (s, e) = trim_path_token(src, a, b);
+                if s >= e || !bare_path_candidate(&src[s..e]) || overlaps(&fences, s, e) {
+                    continue;
+                }
+                match local_target(&src[s..e], PathContext::Bare) {
+                    Some(target) => {
+                        let relative = !has_drive_prefix(target.path.as_bytes()) && !target.path.starts_with('/');
+                        if relative && after_cut_drive {
+                            continue;
+                        }
+                        found.push((s, e, target));
+                        on_line += 1;
+                        after_cut_drive = false;
+                    }
+                    None => {
+                        if has_drive_prefix(&src.as_bytes()[s..e]) {
+                            after_cut_drive = true;
+                        }
+                    }
+                }
             }
         }
         line_start = line_end + 1;
@@ -993,6 +1073,38 @@ mod tests {
     }
 
     #[test]
+    fn drive_paths_continue_across_spaces_in_folder_names() {
+        let text = "1. 说明文档：C:\\示例 项目\\说明.md\n\
+                    2. 程序：C:\\Program Files (x86)\\Umeko\\umeko.exe 已安装\n\
+                    3. C:\\a\\b.md 和 src\\c.py\n\
+                    4. C:\\x\\会议 纪要.md\n\
+                    5. C:\\x\\docs 一 二 三 src\\c.py";
+        assert_eq!(
+            path_texts(text),
+            vec![
+                ("C:\\示例 项目\\说明.md".into(), "C:\\示例 项目\\说明.md".into(), 0, 0),
+                ("C:\\Program Files (x86)\\Umeko\\umeko.exe".into(), "C:\\Program Files (x86)\\Umeko\\umeko.exe".into(), 0, 0),
+                ("C:\\a\\b.md".into(), "C:\\a\\b.md".into(), 0, 0),
+                ("src\\c.py".into(), "src\\c.py".into(), 0, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_name_with_a_line_number_and_an_encoded_file_uri_are_linked() {
+        let text = "见 main.py:12 和 main.py:12:5，file:///C:/a/%E7%A4%BA%E4%BE%8B%20b/x.md。\n\
+                    10:30、1.2:3、example.com:443、main.py 都是普通文字。";
+        assert_eq!(
+            path_texts(text),
+            vec![
+                ("main.py:12".into(), "main.py".into(), 12, 0),
+                ("main.py:12:5".into(), "main.py".into(), 12, 5),
+                ("file:///C:/a/%E7%A4%BA%E4%BE%8B%20b/x.md".into(), "C:/a/示例 b/x.md".into(), 0, 0),
+            ]
+        );
+    }
+
+    #[test]
     fn path_offsets_count_python_scalars_and_qt_utf16_units() {
         let text = "😀 见 C:/repo/main.rs:42";
         let spans = scan_paths(text);
@@ -1065,7 +1177,7 @@ mod tests {
 
     #[test]
     fn a_drive_path_cut_at_a_space_links_no_fragment() {
-        let text = "见 C:\\示例 项目\\报告.pdf 以外的 C:\\work\\report.pdf:3，以及 src/a.py";
+        let text = "见 C:\\甲 乙 丙 丁 戊\\己.pdf 以外的 C:\\work\\report.pdf:3，以及 src/a.py";
         let paths: Vec<String> = path_texts(text).into_iter().map(|t| t.0).collect();
         assert_eq!(paths, vec!["C:\\work\\report.pdf:3".to_string(), "src/a.py".to_string()]);
     }
