@@ -1208,6 +1208,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         resolved = os.path.normpath(str(path))
         return None if is_remote_or_device_path(resolved) else Path(resolved)
 
+    @Slot(str, str, result=str)
+    def conversationLinkTarget(self, target, before):
+        """The spelling a relative reply link names: `示例 项目\\说明.md` when the
+        words before `项目\\说明.md` complete an existing path, else the link itself."""
+        words = before.split(' ') if before else []
+        for count in range(len(words), 0, -1):
+            raw = ' '.join(words[-count:]) + ' ' + target
+            path = self._conversation_file(raw)
+            if path is not None and path.exists():
+                return raw
+        return target
+
     @Slot(str, result=str)
     def conversationFilePath(self, raw):
         path = self._conversation_file(raw)

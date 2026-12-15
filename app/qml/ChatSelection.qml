@@ -26,8 +26,8 @@ Item {
         property var source: null
         ContextAction { objectName: "copyConversationUrl"; visible: sharedLinkMenu.link.kind === "url"; text: I18n.t("复制网址"); glyph: "copy"; onTriggered: backend.copy(sharedLinkMenu.link.target) }
         ContextAction { objectName: "openConversationFile"; visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("打开"); glyph: "external-link"; onTriggered: if (sharedLinkMenu.source) sharedLinkMenu.source.openConversationFile(sharedLinkMenu.link) }
-        ContextAction { objectName: "copyConversationPath"; visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(backend.conversationFilePath(sharedLinkMenu.link.target)) }
-        ContextAction { objectName: "revealConversationFile"; visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("在文件管理器中打开"); glyph: "folder"; onTriggered: backend.revealConversationFile(sharedLinkMenu.link.target) }
+        ContextAction { objectName: "copyConversationPath"; visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(backend.conversationFilePath(backend.conversationLinkTarget(sharedLinkMenu.link.target, sharedLinkMenu.link.before || ""))) }
+        ContextAction { objectName: "revealConversationFile"; visible: sharedLinkMenu.link.kind === "file"; text: I18n.t("在文件管理器中打开"); glyph: "folder"; onTriggered: backend.revealConversationFile(backend.conversationLinkTarget(sharedLinkMenu.link.target, sharedLinkMenu.link.before || "")) }
     }
     property var editors: []
     property var interactions: []

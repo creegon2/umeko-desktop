@@ -119,11 +119,32 @@ class ClickRoutingTests(unittest.TestCase):
             _remote_project_for_workspace=lambda workspace: None,
             openChatboxPath=lambda path, reveal: self.opened.append((path, reveal)))
         for name in ("previewKind", "_conversation_file", "chatboxFileInfo", "openConversationFile",
-                     "conversationFilePath", "revealConversationFile"):
+                     "conversationFilePath", "revealConversationFile", "conversationLinkTarget"):
             setattr(self.backend, name, getattr(Controller, name).__get__(self.backend))
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_a_relative_link_after_a_folder_name_with_a_space(self):
+        # Cowork works one folder above the project: the reply writes `示例 项目\\说明.md`
+        # and the scanner links `项目\\说明.md`, keeping the words before it.
+        from app.text_links import _plain_paths
+        parent = self.workspace.parent
+        self.backend._view.workspace = str(parent)
+        text = "修改了 示例 项目\\说明.md 和 src\\a.py，见 [相对链接](示例 项目/main.py)"
+        found = [(cs, ce, cs, ce, tuple(target)) for cs, ce, target in python_scan_paths(text)]
+        links = [(text[cs:ce], info["target"], info.get("before", ""))
+                 for (cs, ce, info), (_, _, _, _, _) in zip(_plain_paths(text, found, [], lambda: False), found)]
+        self.assertEqual(links, [("项目\\说明.md", "项目\\说明.md", "修改了 示例"),
+                                 ("src\\a.py", "src\\a.py", "和"),
+                                 ("项目/main.py", "项目/main.py", "示例")])
+        b = self.backend
+        self.assertEqual(b.conversationLinkTarget("项目\\说明.md", "修改了 示例"), "示例 项目\\说明.md")
+        self.assertEqual(b.conversationLinkTarget("项目/main.py", "示例"), "示例 项目/main.py")
+        self.assertEqual(b.conversationLinkTarget("src\\a.py", "和"), "src\\a.py")
+        self.assertEqual(b.openConversationFile(b.conversationLinkTarget("项目\\说明.md", "修改了 示例"))["action"], "preview")
+        self.assertEqual(b.conversationFilePath(b.conversationLinkTarget("项目\\说明.md", "修改了 示例")),
+                         str(self.workspace / "说明.md"))
 
     def test_previewable_image_folder_and_other_files(self):
         b = self.backend
