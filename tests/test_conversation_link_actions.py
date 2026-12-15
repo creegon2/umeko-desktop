@@ -112,6 +112,10 @@ def offscreen_suite():
         def openFileRecorder(self, target, line):
             self.calls.append(("file", target, line))
 
+        @Slot(str, str, result=str)
+        def conversationLinkTarget(self, target, before):
+            return (before + " " + target) if before else target
+
         @Slot(str, result=str)
         def conversationFilePath(self, raw):
             return "resolved:" + raw

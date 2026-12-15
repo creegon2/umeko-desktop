@@ -53,8 +53,8 @@ TextEdit {
         property var link: ({})
         ContextAction { objectName: "copyConversationUrl"; visible: linkMenu.link.kind === "url"; text: I18n.t("复制网址"); glyph: "copy"; onTriggered: backend.copy(linkMenu.link.target) }
         ContextAction { objectName: "openConversationFile"; visible: linkMenu.link.kind === "file"; text: I18n.t("打开"); glyph: "external-link"; onTriggered: root.openConversationFile(linkMenu.link) }
-        ContextAction { objectName: "copyConversationPath"; visible: linkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(backend.conversationFilePath(linkMenu.link.target)) }
-        ContextAction { objectName: "revealConversationFile"; visible: linkMenu.link.kind === "file"; text: I18n.t("在文件管理器中打开"); glyph: "folder"; onTriggered: backend.revealConversationFile(linkMenu.link.target) }
+        ContextAction { objectName: "copyConversationPath"; visible: linkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(backend.conversationFilePath(backend.conversationLinkTarget(linkMenu.link.target, linkMenu.link.before || ""))) }
+        ContextAction { objectName: "revealConversationFile"; visible: linkMenu.link.kind === "file"; text: I18n.t("在文件管理器中打开"); glyph: "folder"; onTriggered: backend.revealConversationFile(backend.conversationLinkTarget(linkMenu.link.target, linkMenu.link.before || "")) }
     }
     }
     readOnly: true

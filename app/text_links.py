@@ -6,8 +6,8 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextFormat
 import shiboken6
 
-from .conversation_links import (_strip, fenced_ranges, local_target, python_scan_paths, recognize_links,
-                                 usable_here, web_url)
+from .conversation_links import (_PATH_TOKEN_SEPARATORS, _drive_prefix, _space, _strip, fenced_ranges, local_target,
+                                 python_scan_paths, recognize_links, usable_here, web_url)
 
 LINK_PROPERTY = QTextFormat.UserProperty + 55
 _SCANNERS = threading.BoundedSemaphore(2)
@@ -24,9 +24,34 @@ def link_info(link, source):
     return {'kind':link.kind, 'target':link.target, '_source':source}
 
 
-def _file_info(found, source, context):
+def _file_info(found, source, context, before=''):
     path, line, column = found
-    return {'kind': 'file', 'target': path, 'line': line, 'column': column, '_source': source, '_context': context}
+    info = {'kind': 'file', 'target': path, 'line': line, 'column': column, '_source': source, '_context': context}
+    if before:
+        info['before'] = before
+    return info
+
+
+def _words_before(plain, start):
+    """Up to two words joined to a relative path by single spaces: `示例 项目\\说明.md`
+    may name a folder with a space. The click checks which spelling exists."""
+    words = []
+    while len(words) < 2 and start > 0 and plain[start - 1] == ' ':
+        end = start - 1
+        begin = end
+        while begin > 0 and not _space(plain[begin - 1]) and plain[begin - 1] not in _PATH_TOKEN_SEPARATORS:
+            begin -= 1
+        word = plain[begin:end]
+        cut = max(word.rfind('('), word.rfind('['), word.rfind('<'))
+        if cut >= 0:
+            word = word[cut + 1:]
+        if not word or '/' in word or '\\' in word or ':' in word:
+            break
+        words.insert(0, word)
+        if cut >= 0:
+            break
+        start = begin
+    return ' '.join(words)
 
 
 def _anchor_info(href, generated, previous, paths):
@@ -37,7 +62,7 @@ def _anchor_info(href, generated, previous, paths):
         context = old.get('_context', 'href')
         if paths and not web_url(original):
             found = local_target(original, context)
-            return _file_info(found, original, context) if found else {}
+            return _file_info(found, original, context, old.get('before', '')) if found else {}
     target = web_url(original)
     return {'kind': 'url', 'target': target, '_source': original} if target else {}
 
@@ -63,7 +88,9 @@ def _plain_paths(plain, found, occupied, cancelled):
             return []
         if not usable_here(target[0]) or any(start < b and end > a for a, b in occupied):
             continue
-        spans.append((start, end, _file_info(target, plain[cs:ce], 'bare')))
+        relative = not _drive_prefix(target[0]) and not target[0].startswith('/')
+        before = _words_before(plain, cs) if relative else ''
+        spans.append((start, end, _file_info(target, plain[cs:ce], 'bare', before)))
     return spans
 
 
