@@ -1261,6 +1261,17 @@ Item {
                             font.weight: Font.DemiBold
                         }
                     }
+                    Text {
+                        objectName: "imWeixinSource_" + messageRow.index
+                        visible: modelData.role === "user" && !!modelData.imSource && !modelData.continuation
+                        width: parent.width
+                        horizontalAlignment: Text.AlignRight
+                        text: visible ? I18n.t("来自 %1：").arg(modelData.imSource) : ""
+                        font.pixelSize: Theme.font(11, visible, chatSelection)
+                        font.weight: Font.Medium
+                        color: Theme.accent
+                        textFormat: Text.PlainText
+                    }
                     Rectangle {
                         objectName: "messageBubble_" + messageRow.index
                         border.width: 1
