@@ -486,7 +486,7 @@ ApplicationWindow {
     }
     // A file named in reply text: preview it, view the image, or show it in its folder.
     function openConversationFile(link, conversation) {
-        const item = backend.openConversationFile(link.target)
+        const item = backend.openConversationFile(backend.conversationLinkTarget(link.target, link.before || ""))
         if (item.action === "preview") previewChatDocument(item, "", conversation)
         else if (item.action === "image") imageViewer.show(item, [item])
         else if (item.action === "reveal") backend.openChatboxPath(item.path, true)
