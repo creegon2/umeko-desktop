@@ -597,7 +597,7 @@ async function bindSession(session) {
       for (const target of [request.path, request.file_path, request.directory]) {
         if (typeof target !== "string") continue;
         const actual = canonicalPath(resolve(session.sessionManager.getCwd(), target)).toLowerCase();
-        if (actual === root || actual.startsWith(root + "\\")) return {block:true,reason:"TODO-TEXT:data.private"};
+        if (actual === root || actual.startsWith(root + "\\")) return {block:true,reason:permissionPolicy.language === "en" ? "Data Q&A's internal data folder can't be accessed directly." : "问数的内部数据目录不能直接访问。"};
       }
     }
     const result = await originalBeforeToolCall?.apply(session.agent,args);

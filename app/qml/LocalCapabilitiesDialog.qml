@@ -20,7 +20,7 @@ PidPopup {
     readonly property var manager: backend.localCapabilities
     property string packageId: ""
     readonly property var packageNames: ({
-        "data-qa": I18n.t("TODO-TEXT:assets.name"),
+        "data-qa": I18n.t("问数"),
         "quick-ocr": I18n.t("快速 OCR"),
         "complex-ocr": I18n.t("复杂 OCR"),
         "pdf-translate": I18n.t("PDF 翻译"),
@@ -628,12 +628,12 @@ PidPopup {
             }
             ActionButton {
                 visible: root.packageId === "data-qa"
-                text: I18n.t("TODO-TEXT:assets.import")
+                text: I18n.t("从文件导入…")
                 onClicked: dataFiles.open()
             }
             ActionButton {
                 visible: root.packageId === "data-qa" && root.belongsTo(root.currentPackage, root.manager.downloads.active)
-                text: I18n.t("TODO-TEXT:assets.cancel")
+                text: I18n.t("暂停下载")
                 onClicked: root.manager.cancelDataDownload()
             }
             ActionButton {
@@ -684,7 +684,9 @@ PidPopup {
                 height: visible ? implicitHeight : 0
                 Text {
                     color: Theme.muted
-                    text: I18n.t("TODO-TEXT:assets.guide")
+                    width: listing.width - 20
+                    wrapMode: Text.Wrap
+                    text: I18n.t("没有网络时，可以在其他电脑上下载下面两个文件，拷到这台电脑后点「从文件导入」，一起选中即可。文件改过名、选择顺序不同都没关系。")
                 }
                 Repeater {
                     model: root.packageId === "data-qa" ? root.currentPackage?.required || [] : []

@@ -198,7 +198,7 @@ class DataQA(unittest.TestCase):
                 if valid:
                     self.assertTrue(check(sheet)['ok'])
                 else:
-                    with self.assertRaisesRegex(ValueError,'data.empty'):
+                    with self.assertRaisesRegex(ValueError,"这个文件里没有数据，请换一个有内容的文件。"):
                         check(sheet)
 
     def test_progress_wait_uses_silence_not_operation_duration(self):
@@ -223,3 +223,9 @@ class DataQA(unittest.TestCase):
         self.assertEqual(progress,[{'bytes':1}])
         self.assertTrue(result['ok'])
         self.assertNotIn(120,fake.waits)
+
+    def test_no_untranslated_markers_in_tree(self):
+        marker = 'TODO' + '-TEXT'
+        check = subprocess.run(['git','grep','-l','-F',marker,'--','.'],cwd=ROOT,
+                               capture_output=True, text=True, encoding='utf8')
+        self.assertEqual(check.returncode, 1, check.stdout or check.stderr)

@@ -973,8 +973,9 @@ fn run(request: Request) -> Result<Value> {
         "data-qa-space" => {
             let mut missing = 0_u64;
             for item in catalog.assets.iter().filter(|a| a.capability == "data-qa") {
-                let (platform, source) =
-                    store.variant(item).context("TODO-TEXT:assets.platform")?;
+                let (platform, source) = store
+                    .variant(item)
+                    .context("这台电脑的系统暂不支持问数。")?;
                 if store.installed(item, platform, source).is_err() {
                     missing = missing
                         .checked_add(source.bytes)

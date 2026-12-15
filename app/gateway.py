@@ -729,7 +729,7 @@ class ConversationGrants:
 
     def issue(self, session, provider, model):
         if not session or not model or (not provider and model != GROUP_MODEL):
-            raise ValueError("TODO-TEXT:data.model")
+            raise ValueError("请先选择模型再发送，刚才的内容已保留。")
         self.revoke(session)
         token = secrets.token_urlsafe(32)
         with self.lock:
@@ -834,7 +834,7 @@ class LocalServer:
                     return
                 _, provider, model = self.data_scope
                 if not isinstance(body, dict):
-                    raise ValueError("TODO-TEXT:data.invalid")
+                    raise ValueError("这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。")
                 for key in list(body):
                     if key.startswith('_umeko_'):
                         del body[key]

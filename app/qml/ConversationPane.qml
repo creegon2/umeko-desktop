@@ -30,7 +30,7 @@ Item {
             const members = Object.values(transfer.progress || {})
             const total = members.reduce((n,x) => n + Number(x.total || 0), 0)
             const done = members.reduce((n,x) => n + Number(x.bytes || 0), 0)
-            return I18n.t("TODO-TEXT:data.progress %1").replace("%1", total ? Math.floor(100*done/total) : 0)
+            return I18n.t("首次使用，正在准备问数组件：%1%").replace("%1", total ? Math.floor(100*done/total) : 0)
         }
     }
     property bool initialized: false

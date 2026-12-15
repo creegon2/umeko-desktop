@@ -22,8 +22,8 @@ and workbook deliverables. Never open the private engine state or print its sett
 def configure(defaults):
     if not SUPPORTED:
         return defaults
-    defaults['data'].update(name=('TODO-TEXT:data.name',)*2,
-        description=('TODO-TEXT:data.description',)*2, starters=[('TODO-TEXT:data.opening',)*2])
+    defaults['data'].update(name=('问数', 'Data Q&A'),
+        description=('拖入 Excel 或 CSV，直接提问，查数、汇总和导出明细。', 'Drop in Excel or CSV files and ask questions to look up, total and export your data.'), starters=[('看看这份表格能回答哪些问题', 'What can I ask about this spreadsheet?')])
     return {'data': defaults['data'], **defaults}
 
 
@@ -64,22 +64,22 @@ class DataQA:
                       *(p['path'] for p in projects if p.get('path')),
                       *(p['workspace'] for p in getattr(self.cowork, 'profiles', {}).values() if p.get('workspace'))]
         if any(home.resolve().is_relative_to(Path(p).resolve()) for p in workspaces):
-            raise ValueError('TODO-TEXT:data.workspace')
+            raise ValueError('当前工作区包含问数的内部数据目录，请换一个工作区。')
         return key, home, work / 'exports' / key
 
     def guard(self, record, files, provider, model, intent=None):
         try:
             if self.b.store.data['agent'].get('safeMode'):
                 release(record)
-                raise ValueError('TODO-TEXT:data.safe')
+                raise ValueError('安全模式下问数暂停使用，刚才的内容已保留。关闭安全模式后即可继续。')
             if not model or not provider or (provider == GROUP_PROVIDER and
                     (model != GROUP_MODEL or not self.b.gateway.model_group_descriptor())):
-                raise ValueError('TODO-TEXT:data.model')
+                raise ValueError('请先选择模型再发送，刚才的内容已保留。')
             if provider != GROUP_PROVIDER:
                 try:
                     self.b.gateway.resolve(model, provider)
                 except ValueError:
-                    raise ValueError('TODO-TEXT:data.model') from None
+                    raise ValueError('请先选择模型再发送，刚才的内容已保留。') from None
             _, home, _ = self.paths(record)
             self.manager._request(self.manager._root, 'table-check', path=str(home),
                                   paths=[item['path'] for item in files])

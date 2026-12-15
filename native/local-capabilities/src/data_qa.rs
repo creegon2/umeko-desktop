@@ -5,7 +5,7 @@ pub static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 pub fn checkpoint() -> Result<()> {
     if CANCELLED.load(Ordering::Acquire) {
-        bail!("TODO-TEXT:assets.cancelled")
+        bail!("已暂停，下次会从中断的位置继续下载。")
     }
     Ok(())
 }
@@ -33,7 +33,7 @@ fn available(dir: &Path) -> Result<u64> {
 pub fn space(dir: &Path, bytes: u64) -> Result<()> {
     #[cfg(windows)]
     if available(dir)? < bytes {
-        bail!("TODO-TEXT:assets.space")
+        bail!("磁盘空间不足，请清理一些空间后再试。")
     }
     let _ = (dir, bytes);
     Ok(())
@@ -61,13 +61,13 @@ fn table(path: &Path) -> Result<()> {
         .to_string_lossy()
         .to_ascii_lowercase();
     if !matches!(ext.as_str(), "csv" | "xlsx") {
-        bail!("TODO-TEXT:data.type")
+        bail!("问数支持 .xlsx 和 .csv 文件。.xls 等其他格式请先在 Excel 里另存为 .xlsx。")
     }
     let mut file = File::open(path)?;
     let mut head = [0; 8];
     let n = file.read(&mut head)?;
     if n == 0 {
-        bail!("TODO-TEXT:data.empty")
+        bail!("这个文件里没有数据，请换一个有内容的文件。")
     }
     if ext == "csv" {
         use std::io::Seek;
@@ -76,7 +76,7 @@ fn table(path: &Path) -> Result<()> {
         loop {
             let n = file.read(&mut buf)?;
             if n == 0 {
-                bail!("TODO-TEXT:data.empty")
+                bail!("这个文件里没有数据，请换一个有内容的文件。")
             }
             if buf[..n]
                 .strip_prefix(b"\xef\xbb\xbf")
@@ -89,17 +89,19 @@ fn table(path: &Path) -> Result<()> {
         }
     }
     if head == [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
-        bail!("TODO-TEXT:data.password")
+        bail!("这个文件设了密码。请在 Excel 里取消密码后重新拖入。")
     }
-    let mut book = zip::ZipArchive::new(file).context("TODO-TEXT:data.invalid")?;
+    let mut book = zip::ZipArchive::new(file).map_err(|_| {
+        anyhow!("这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。")
+    })?;
     for i in 0..book.len() {
         let entry = book.by_index_raw(i)?;
         if entry.encrypted() {
-            bail!("TODO-TEXT:data.password")
+            bail!("这个文件设了密码。请在 Excel 里取消密码后重新拖入。")
         }
     }
     if book.by_name("xl/workbook.xml").is_err() {
-        bail!("TODO-TEXT:data.invalid")
+        bail!("这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。")
     }
     for i in 0..book.len() {
         if !book
@@ -134,7 +136,7 @@ fn table(path: &Path) -> Result<()> {
                 .collect();
         }
     }
-    bail!("TODO-TEXT:data.empty")
+    bail!("这个文件里没有数据，请换一个有内容的文件。")
 }
 
 pub fn preflight(req: &Request) -> Result<Value> {
@@ -156,7 +158,7 @@ pub fn batch(store: &Store, catalog: &Catalog, req: &Request) -> Result<Value> {
         .filter(|a| a.capability == "data-qa")
         .collect();
     if group.len() != 2 || group.iter().any(|a| store.variant(a).is_none()) {
-        bail!("TODO-TEXT:assets.platform")
+        bail!("这台电脑的系统暂不支持问数。")
     }
     let mut matches = BTreeMap::new();
     for path in &req.paths {
@@ -165,7 +167,7 @@ pub fn batch(store: &Store, catalog: &Catalog, req: &Request) -> Result<Value> {
             .iter()
             .any(|a| store.variant(a).unwrap().1.bytes == bytes)
         {
-            bail!("TODO-TEXT:assets.invalid")
+            bail!("这个文件不是问数需要的文件，或者版本不对。")
         }
         let digest = copy_hashed(File::open(path)?, io::sink(), bytes)?;
         let asset = group
@@ -174,7 +176,7 @@ pub fn batch(store: &Store, catalog: &Catalog, req: &Request) -> Result<Value> {
                 let s = store.variant(a).unwrap().1;
                 s.bytes == bytes && s.sha256 == digest.sha256
             })
-            .context("TODO-TEXT:assets.invalid")?;
+            .context("这个文件不是问数需要的文件，或者版本不对。")?;
         matches.insert(asset.id.as_str(), path);
     }
     let mut missing = Vec::new();
@@ -202,9 +204,21 @@ mod tests {
     fn rejects_empty_password_and_legacy() -> Result<()> {
         let dir = tempfile::tempdir()?;
         for (name, data, reason) in [
-            ("a.xls", b"x".as_slice(), "type"),
-            ("a.csv", b"  \n", "empty"),
-            ("a.xlsx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "password"),
+            (
+                "a.xls",
+                b"x".as_slice(),
+                "问数支持 .xlsx 和 .csv 文件。.xls 等其他格式请先在 Excel 里另存为 .xlsx。",
+            ),
+            (
+                "a.csv",
+                b"  \n",
+                "这个文件里没有数据，请换一个有内容的文件。",
+            ),
+            (
+                "a.xlsx",
+                b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+                "这个文件设了密码。请在 Excel 里取消密码后重新拖入。",
+            ),
         ] {
             let path = dir.path().join(name);
             fs::write(&path, data)?;

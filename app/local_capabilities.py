@@ -483,7 +483,7 @@ class LocalCapabilities(QObject):
                 options = dict(connection)
                 if report and row['capability'] == 'data-qa':
                     if self._cancel_transfer and self._cancel_transfer.is_set():
-                        raise ValueError('TODO-TEXT:assets.cancelled')
+                        raise ValueError('已暂停，下次会从中断的位置继续下载。')
                     options['cancel'] = self._cancel_transfer
                 proxy = ''
                 if route is None:
@@ -685,7 +685,7 @@ class LocalCapabilities(QObject):
             row = self._rows.get(identifier, {})
             if row.get('capability') == 'data-qa' and any(getattr(r,'data_lease',None)
                     for r in self.b._pool.records.values()):
-                raise ValueError('TODO-TEXT:assets.busy')
+                raise ValueError('问数正在使用这个组件，请先关闭相关对话再删除。')
             if not row.get('removable') or row['capability'] == 'provider-package':
                 raise ValueError('只能删除此资产库安装的组件')
             spec = PROVIDERS.get(row['capability'])
@@ -1014,7 +1014,7 @@ class LocalCapabilities(QObject):
         value = result['value']
         self._error = value.get('message', '') if result['ok'] else str(value)
         if result['ok'] and value.get('missing'):
-            self._error = 'TODO-TEXT:assets.missing %1'.replace('%1', ', '.join(value['missing']))
+            self._error = ("Still missing: %1" if self.b.language == "en" else "还缺这些文件：%1").replace('%1', ', '.join(value['missing']))
         if self._error and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating', 'cleaning'):
             self._migration_progress('failed', 0)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
