@@ -315,6 +315,7 @@ def python_local_target(raw: str, context: str):
     path, line, column = _split_location(text)
     if context == 'href' and line == 0 and '#' in path:
         path = path[:path.find('#')]
+    spaced = any(_space(c) for c in path)  # as written: `file:///C:/a%20b/x.md` is one token
     if decode:
         path = _percent_decode(path)
         if path is None or _control(path):
@@ -331,7 +332,7 @@ def python_local_target(raw: str, context: str):
     rest = path[3 if drive else 1 if posix_root else 0:]
     if ':' in rest or any(c in '<>"|?*' for c in rest):
         return None
-    if any(_space(c) for c in rest) and (context == 'bare' or (context == 'code' and not absolute)):
+    if spaced and (context == 'bare' or (context == 'code' and not absolute)):
         return None
     segments = rest.replace('\\', '/').split('/')
     for segment in segments:
@@ -348,7 +349,7 @@ def python_local_target(raw: str, context: str):
         return None
     if not absolute and len(segments) == 1 and _ascii_upper(segments[0].rsplit('.', 1)[-1]) in _WEB_SUFFIXES:
         return None
-    if context == 'bare' and not absolute and len(segments) < 2:
+    if context == 'bare' and not absolute and len(segments) < 2 and line == 0:
         return None
     return path, line, column
 
@@ -379,12 +380,52 @@ def _trim_path_token(text, start, end):
 def _bare_candidate(token):
     head = token[:8].lower()
     return (not (head.startswith('http://') or head.startswith('https://') or head.startswith('www.'))
-            and ('/' in token or '\\' in token or head.startswith('file:')))
+            and ('/' in token or '\\' in token or head.startswith('file:') or _split_location(token)[1] > 0))
+
+
+def _may_hold_path(text):
+    return any(c in text for c in '/\\:#')
+
+
+def _spaced_drive_path(text, tokens, first, fences):
+    """Mirror of `links::spaced_drive_path`: `(start, end, last_token, target)` or None."""
+    a, b, _ = tokens[first]
+    s, e = _trim_path_token(text, a, b)
+    if s >= e or not _drive_prefix(text[s:e]) or python_local_target(text[s:e], 'bare'):
+        return None
+    backslash = text[s + 2] == '\\'
+    best, words = None, 0
+    for k in range(first + 1, min(len(tokens), first + 9)):
+        gap = tokens[k - 1][1]
+        ks, ke, _ = tokens[k]
+        if ks != gap + 1 or text[gap] != ' ' or len(text[s:ke].encode('utf-8')) > MAX_PATH_CHARS * 4 + 64:
+            break
+        cut = max(text.rfind('/', s, gap), text.rfind('\\', s, gap))
+        if _has_extension(text[cut + 1 if cut >= 0 else s:gap]):
+            break
+        word = text[ks:ke]
+        if word[0] in '/\\.~' or _drive_prefix(word) or (word[:5].lower() == 'file:' and word[:5].isascii()):
+            break
+        if '/' in word or '\\' in word:
+            if ('/' if backslash else '\\') in word:
+                break
+            words = 0
+            _, te = _trim_path_token(text, s, ke)
+            if any(s < r and te > l for l, r in fences):
+                break
+            target = python_local_target(text[s:te], 'code')
+            if target and _drive_prefix(target[0]):
+                best = (s, te, k, target)
+        else:
+            words += 1
+            if words > 2:
+                break
+    return best
 
 
 def python_scan_paths(text: str):
     """Pure-Python mirror of `links::scan_paths`: `[(start, end, (path, line, column))]`."""
-    if '/' not in text and '\\' not in text:
+    if not _may_hold_path(text):
         return []
     fences = fenced_ranges(text)
     found = []
@@ -394,37 +435,47 @@ def python_scan_paths(text: str):
         if line_end < 0:
             line_end = len(text)
         line = text[line_start:line_end]
-        if ('/' in line or '\\' in line) and len(line) <= MAX_PATH_LINE_CHARS:
-            count, token, cut_drive = 0, None, False
-            def visit(a, b):
-                nonlocal count, cut_drive
-                if count >= MAX_PATHS_PER_LINE or len(text[a:b].encode('utf-8')) > MAX_PATH_CHARS * 4 + 64:
-                    return
+        if _may_hold_path(line) and len(line) <= MAX_PATH_LINE_CHARS:
+            tokens, token, punct = [], None, False
+            for offset, ch in enumerate(line):
+                index = line_start + offset
+                if _space(ch) or ch in _PATH_TOKEN_SEPARATORS:
+                    if token is not None:
+                        tokens.append((token, index, punct))
+                        token, punct = None, False
+                    if not _space(ch):
+                        punct = True
+                elif token is None:
+                    token = index
+            if token is not None:
+                tokens.append((token, line_end, punct))
+            count, cut_drive, i = 0, False, 0
+            while i < len(tokens) and count < MAX_PATHS_PER_LINE:
+                a, b, punct_before = tokens[i]
+                if punct_before:
+                    cut_drive = False
+                if len(text[a:b].encode('utf-8')) > MAX_PATH_CHARS * 4 + 64:
+                    i += 1
+                    continue
+                spaced = _spaced_drive_path(text, tokens, i, fences)
+                if spaced:
+                    found.append((spaced[0], spaced[1], spaced[3]))
+                    count, cut_drive, i = count + 1, False, spaced[2] + 1
+                    continue
+                i += 1
                 s, e = _trim_path_token(text, a, b)
                 if s >= e or not _bare_candidate(text[s:e]) or any(s < r and e > l for l, r in fences):
-                    return
+                    continue
                 target = python_local_target(text[s:e], 'bare')
                 if target:
                     relative = not _drive_prefix(target[0]) and not target[0].startswith('/')
                     if relative and cut_drive:
-                        return
+                        continue
                     found.append((s, e, target))
                     count += 1
                     cut_drive = False
                 elif _drive_prefix(text[s:e]):
                     cut_drive = True
-            for offset, ch in enumerate(line):
-                index = line_start + offset
-                if _space(ch) or ch in _PATH_TOKEN_SEPARATORS:
-                    if token is not None:
-                        visit(token, index)
-                        token = None
-                    if not _space(ch):
-                        cut_drive = False
-                elif token is None:
-                    token = index
-            if token is not None:
-                visit(token, line_end)
         line_start = line_end + 1
     return found
 
