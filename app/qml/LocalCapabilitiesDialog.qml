@@ -9,7 +9,7 @@ PidPopup {
     FileDialog {
         id: dataFiles
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["*.zip"]
+        nameFilters: ["ZIP (*.zip)"]
         onAccepted: root.manager.importDataFiles(selectedFiles)
     }
     parent: Overlay.overlay

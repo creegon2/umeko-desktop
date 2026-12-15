@@ -137,6 +137,8 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         )
         raise ValueError('本地能力组件未构建 / The native local capabilities component has not been built')
     request = {'operation': operation, 'root': str(root), 'resources': str(resources), **arguments}
+    if operation == 'download' and on_progress is None:
+        on_progress = lambda _update: None
     if timeout is None:
         timeout = 15 if operation in QUICK_OPERATIONS else 120 if on_progress else 3660
     try:
@@ -320,10 +322,12 @@ class LocalCapabilities(QObject):
 
     @Property('QVariantList', notify=changed)
     def displayAssets(self):
+        required = [r for r in self.rows if r['capability'] == 'data-qa']
+        supported = len(required) == 2 and all(r['state'] != 'unsupported' for r in required)
         return [{**row, 'optional': self._deployment.is_voice(row) and row['id'] != DEFAULT_VOICE,
                  'defaultVoice': row['id'] == DEFAULT_VOICE,
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
-                for row in self.rows if row['capability'] != 'provider-package']
+                for row in self.rows if row['capability'] != 'provider-package' and (supported or row['capability'] != 'data-qa')]
 
     def connect_providers(self, plugins):
         plugins.changed.connect(self.changed)
@@ -454,6 +458,8 @@ class LocalCapabilities(QObject):
                 rows = [row for row in rows if row['id'] in ('tts-engine', 'tts-shared', DEFAULT_VOICE)]
             if any(row['state'] == 'unsupported' for row in rows):
                 raise ValueError('This capability is unavailable on the current platform')
+            if selector == 'data-qa' and any(row['state'] not in READY for row in rows):
+                self._request(root, 'data-qa-space')
             connection = {}
             if route is not None and any(row['state'] not in READY for row in rows):
                 options = route(next(row['source']['url'] for row in rows if row['state'] not in READY))
@@ -476,6 +482,8 @@ class LocalCapabilities(QObject):
                 identifier = row['id']
                 options = dict(connection)
                 if report and row['capability'] == 'data-qa':
+                    if self._cancel_transfer and self._cancel_transfer.is_set():
+                        raise ValueError('TODO-TEXT:assets.cancelled')
                     options['cancel'] = self._cancel_transfer
                 proxy = ''
                 if route is None:
@@ -767,7 +775,7 @@ class LocalCapabilities(QObject):
 
     @Slot('QVariantList')
     def importDataFiles(self, urls):
-        self._import_files['data-qa'] = [QUrl(url).toLocalFile() for url in urls]
+        self._import_files.setdefault('data-qa', []).extend(QUrl(url).toLocalFile() for url in urls)
         self.perform('import', 'data-qa')
 
     @Slot()

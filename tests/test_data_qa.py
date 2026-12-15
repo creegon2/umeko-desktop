@@ -1,5 +1,9 @@
 """Deterministic, offline tests for the data-qa role and the pinned host contract."""
 import http.client
+import os
+import subprocess
+import sys
+import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
@@ -10,8 +14,9 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
-from app import data_qa
 from app.gateway import Gateway, LocalServer
+from app import gateway as gateway_module
+import importlib
 from app.model_groups import GROUP_MODEL
 from app.local_capabilities import LocalCapabilities
 
@@ -19,10 +24,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DataQA(unittest.TestCase):
+    def setUp(self):
+        global data_qa
+        if self._testMethodName not in ('test_release_pair','test_revoke_interrupts_silent_upstream_and_preserves_other_session','test_queued_import_keeps_files'):
+            data_qa = importlib.import_module('app.data_qa')
+
     def test_release_pair(self):
         catalog = json.loads((ROOT/'native/local-capabilities/catalog.json').read_text('utf8'))
         pair = [a for a in catalog['assets'] if a['capability']=='data-qa']
-        self.assertEqual([a['id'] for a in pair], list(data_qa.ASSETS))
+        self.assertEqual([a['id'] for a in pair], ['data-qa-engine', 'data-qa-bge-base-zh'])
         self.assertEqual([next(iter(a['variants'].values()))['bytes'] for a in pair],[158591383,77244262])
         self.assertEqual(pair[0]['variants']['windows-x64']['paths']['engine'],'rubik/rubik.exe')
         self.assertEqual(pair[1]['variants']['all']['paths']['weights'],'bge-base-zh-v1.5')
@@ -47,6 +57,9 @@ class DataQA(unittest.TestCase):
             store = NS(directory=Path(td),data={'providers':[dict(provider,id='other',baseUrl='http://127.0.0.1:1/v1'),provider]})
             server = LocalServer(Gateway(store,None),0,'fixture',private=True)
             worker = threading.Thread(target=upstream.handle_request,daemon=True)
+            if not hasattr(server, 'data_grants'):
+                server.close()
+                self.fail('No scoped grants')
             worker.start()
             grants = server.data_grants
             token = grants.issue('first','selected','same')
@@ -81,7 +94,7 @@ class DataQA(unittest.TestCase):
             manager=Mock()
             manager.paths.return_value={}
             store=NS(data={'agent':{},'sessionMeta':{}},default_workspace=root/'workspace',save=Mock())
-            server=NS(port=1,data_grants=__import__('app.gateway',fromlist=['ConversationGrants']).ConversationGrants())
+            server=NS(port=1,data_grants=gateway_module.ConversationGrants())
             backend=NS(localCapabilities=manager,store=store,root=root,toast=Mock(),private_server=server,
                        gateway=Mock(),_pool=NS(records={}))
             role=data_qa.DataQA(NS(root=root/'cowork',b=backend))
@@ -118,3 +131,93 @@ class DataQA(unittest.TestCase):
         LocalCapabilities.importDataFiles(manager,['file:///D:/second.zip','file:///D:/first.zip'])
         self.assertEqual(manager._download_queue,{'data-qa':'import'})
         self.assertTrue(manager._import_files['data-qa'][0].endswith('second.zip'))
+
+    def test_order_and_retained_exclusions(self):
+        from app.cowork_catalog import BUILTINS
+        from copy import deepcopy
+        defaults = {r['id']:deepcopy(r) for r in BUILTINS}
+        defaults['data']['tools'].remove('bash')
+        with patch.object(data_qa,'SUPPORTED',False):
+            self.assertEqual(list(data_qa.configure(defaults)),[r['id'] for r in BUILTINS])
+        with patch.object(data_qa,'SUPPORTED',True):
+            items=data_qa.configure(defaults)
+            self.assertEqual(next(iter(items)),'data')
+            self.assertNotIn('bash',items['data']['tools'])
+            self.assertIn('office-artifacts',items['data']['skills'])
+            self.assertTrue({'read','write','powershell'} <= set(items['data']['tools']))
+
+    def test_route_and_cancel_belong_to_one_job(self):
+        from threading import Event
+        route=Mock(return_value={'ok': True})
+        network=NS(route=route,scope='test')
+        def start(key, action, **kwargs):
+            return action('root',Mock())
+        manager=NS(_pending=None,_rows={},_start=start,prepare=Mock(),b=NS(cowork=NS(webNetwork=network)),
+                   _download_active='data-qa',_cancel_transfer=Event())
+        LocalCapabilities.enqueue(manager,'download','data-qa')
+        manager.prepare.call_args.kwargs['route']('https://github.com/example/release')
+        route.assert_called_once_with({'scope':'test','url':'https://github.com/example/release'})
+        LocalCapabilities.cancelDataDownload(manager)
+        self.assertTrue(manager._cancel_transfer.is_set())
+
+    def test_switch_rotates_without_moving_data(self):
+        grants=gateway_module.ConversationGrants()
+        key=grants.issue('first','a','same')
+        replacement=grants.issue('first','b','same')
+        self.assertIsNone(grants.resolve(key))
+        self.assertEqual(grants.resolve(replacement),('first','b','same'))
+
+    def test_asset_page_hides_unsupported_pair(self):
+        rows=[dict(id=asset, capability='data-qa',kind='engines', state='missing') for asset in data_qa.ASSETS]
+        obj=NS(rows=rows,_deployment=NS(is_voice=lambda r:False))
+        self.assertEqual(len(LocalCapabilities.displayAssets.fget(obj)),2)
+        rows[0]['state']='unsupported'
+        self.assertFalse(LocalCapabilities.displayAssets.fget(obj))
+
+    def test_managed_native_preflight(self):
+        from app.local_capabilities import request_assets
+        binary = Path(os.environ.get('QA_ASSET_TEST_BIN', ROOT/'build/local-capabilities/umeko-local-capabilities.exe'))
+        if not binary.is_file():
+            self.skipTest('Requires built Windows asset helper')
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            def check(file):
+                return request_assets(ROOT,root,'table-check',binary=binary,path=str(root/'home'),paths=[str(file)])
+            required=request_assets(ROOT,root,'data-qa-space',binary=binary)['required']
+            self.assertEqual(required, (235835645*33+9)//10)
+            csv=root/'input.csv'
+            csv.write_bytes(b'region,amount\nA,9\n')
+            self.assertTrue(check(csv)['ok'])
+            sheet=root/'book.xlsx'
+            for xml, valid in [(b'<sheetData/>',False),(b'<sheetData><row><c><v>1</v></c></row></sheetData>',True)]:
+                with zipfile.ZipFile(sheet,'w') as book:
+                    book.writestr('xl/workbook.xml','<workbook/>')
+                    book.writestr('xl/worksheets/sheet1.xml',xml)
+                if valid:
+                    self.assertTrue(check(sheet)['ok'])
+                else:
+                    with self.assertRaisesRegex(ValueError,'data.empty'):
+                        check(sheet)
+
+    def test_progress_wait_uses_silence_not_operation_duration(self):
+        from app.local_capabilities import _read_download
+        class FakeProcess:
+            def __init__(self):
+                from io import StringIO
+                self.stdout=StringIO('{"progress":{"bytes":1}}\n{"ok":true}\n')
+                self.stdin=StringIO()
+                self.returncode=0
+                self.waits=[]
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def wait(self,timeout=None):
+                self.waits.append(timeout)
+                return 0
+            def poll(self):return None if not self.waits else 0
+        fake=FakeProcess()
+        progress=[]
+        with patch('app.local_capabilities.subprocess.Popen',return_value=fake),patch('app.local_capabilities.assign_subprocess'):
+            result,_=_read_download('fixture',{},120,progress.append)
+        self.assertEqual(progress,[{'bytes':1}])
+        self.assertTrue(result['ok'])
+        self.assertNotIn(120,fake.waits)

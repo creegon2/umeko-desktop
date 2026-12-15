@@ -78,10 +78,7 @@ class Cowork(QObject):
         self.defaults = {row['id']: {**row, 'tools': list(dict.fromkeys((*row['tools'], *PUBLIC_TOOLS))),
                                     'skills': [*row['skills'], PUBLIC_CREATOR_SKILL],
                                     'subagents': self._default_subagents()} for row in BUILTINS}
-        if data_qa.SUPPORTED:
-            self.defaults['data'].update(name=('TODO-TEXT:data.name',)*2,
-                description=('TODO-TEXT:data.description',)*2, starters=[('TODO-TEXT:data.opening',)*2])
-            self.defaults = {'data': self.defaults['data'], **self.defaults}
+        self.defaults = data_qa.configure(self.defaults)
         self.categories = dict(self.defaults)
         self.profiles = {}
         self._revisions = {}
@@ -1793,6 +1790,10 @@ class Cowork(QObject):
             tools = [name for name in tools if name not in FRONTEND_SLIDES_TOOLS]
             skills = [name for name in skills if name not in STUDY_MANAGED_RESOURCES]
         def localized(key, value):
+            if loading and identifier == 'data' and data_qa.SUPPORTED:
+                original = next(item for item in BUILTINS if item['id'] == identifier)
+                if value in original[key]:
+                    return self.defaults[identifier][key]
             pair = current.get(key)
             return pair if pair and value in pair else (value, value)
         appearance = {key: current.get(key) or (values.get(key) if loading else None) or default

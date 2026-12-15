@@ -19,6 +19,14 @@ Include the exact SQL and deliver the full returned CSV with submit_to_chatbox. 
 and workbook deliverables. Never open the private engine state or print its settings."""
 
 
+def configure(defaults):
+    if not SUPPORTED:
+        return defaults
+    defaults['data'].update(name=('TODO-TEXT:data.name',)*2,
+        description=('TODO-TEXT:data.description',)*2, starters=[('TODO-TEXT:data.opening',)*2])
+    return {'data': defaults['data'], **defaults}
+
+
 def release(record):
     lease = getattr(record, 'data_lease', None)
     if lease:
@@ -51,14 +59,18 @@ class DataQA:
             self.b.store.save()
         home = self.cowork.root / 'data-private' / key
         work = Path(record.workspace or self.b.store.default_workspace).resolve()
-        if any(home.resolve().is_relative_to(Path(p).resolve()) for p in
-               [work, *(r.workspace for r in self.b._pool.records.values() if r.workspace)]):
+        projects = self.b.store.data.get('projects', [])
+        workspaces = [work, *(r.workspace for r in self.b._pool.records.values() if r.workspace),
+                      *(p['path'] for p in projects if p.get('path')),
+                      *(p['workspace'] for p in getattr(self.cowork, 'profiles', {}).values() if p.get('workspace'))]
+        if any(home.resolve().is_relative_to(Path(p).resolve()) for p in workspaces):
             raise ValueError('TODO-TEXT:data.workspace')
         return key, home, work / 'exports' / key
 
     def guard(self, record, files, provider, model, intent=None):
         try:
             if self.b.store.data['agent'].get('safeMode'):
+                release(record)
                 raise ValueError('TODO-TEXT:data.safe')
             if not model or not provider or (provider == GROUP_PROVIDER and
                     (model != GROUP_MODEL or not self.b.gateway.model_group_descriptor())):
@@ -91,7 +103,9 @@ class DataQA:
             return False
 
     def dropped(self, record):
-        if not self.active(record) or not record.attachments:
+        overview = (SUPPORTED and self.cowork.active and not self.cowork.activeRole
+                    and self.cowork._launch_type == 'data')
+        if not (self.active(record) or overview) or not record.attachments:
             return
         selected = self.b.store.data
         pair = (GROUP_PROVIDER, GROUP_MODEL) if self.b.modelGroupSelected else (
@@ -99,7 +113,7 @@ class DataQA:
         self.guard(record, record.attachments, *pair)
 
     def finished(self, _name, result):
-        if not self.waiting or not self.installed() or not result.get('ok'):
+        if not self.waiting or not self.installed() or not result.get('ok') or (result.get('value') or {}).get('state') == 'error':
             return
         waiting, self.waiting = self.waiting, {}
         for record, text, files in waiting.values():

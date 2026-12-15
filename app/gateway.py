@@ -833,6 +833,8 @@ class LocalServer:
                 if not self.data_scope:
                     return
                 _, provider, model = self.data_scope
+                if not isinstance(body, dict):
+                    raise ValueError("TODO-TEXT:data.invalid")
                 for key in list(body):
                     if key.startswith('_umeko_'):
                         del body[key]

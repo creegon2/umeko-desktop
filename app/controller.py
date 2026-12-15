@@ -3080,7 +3080,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         else:
             if (model, provider) != (record.model, record.provider):
                 from .data_qa import release
-                release(record)
+                if getattr(record, "data_lease", None):
+                    release(record)
+                    self._pool.retire(record)
                 record.context_usage = {}
             record.model, record.provider = model, provider
             record.pending_selection = None

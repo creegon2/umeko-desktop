@@ -569,6 +569,9 @@ class PiSessionPool(QObject):
         if self.closing:
             return
         self.closing = True
+        from .data_qa import release
+        for record in self.records.values():
+            release(record)
         self._spool_timer.stop()
         self.subagent_admission.close()
         for record in self.records.values():

@@ -4,7 +4,7 @@ mod download;
 
 use anyhow::{Context, Result, anyhow, bail};
 use archive::{FileInfo, copy_hashed, portable_path};
-use reqwest::{Certificate, Url, Client, redirect::Policy};
+use reqwest::{Certificate, Client, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -970,8 +970,24 @@ fn run(request: Request) -> Result<Value> {
             let rows = store.list(&catalog)?;
             Ok(json!({"root":request.root,"platform":store.platform,"assets":rows}))
         }
+        "data-qa-space" => {
+            let mut missing = 0_u64;
+            for item in catalog.assets.iter().filter(|a| a.capability == "data-qa") {
+                let (platform, source) =
+                    store.variant(item).context("TODO-TEXT:assets.platform")?;
+                if store.installed(item, platform, source).is_err() {
+                    missing = missing
+                        .checked_add(source.bytes)
+                        .context("archive size overflow")?;
+                }
+            }
+            checked_path(&request.root, &request.root)?;
+            fs::create_dir_all(&request.root)?;
+            data_qa::space(&request.root, data_qa::reserve(missing))?;
+            Ok(json!({"required":data_qa::reserve(missing)}))
+        }
         "table-check" => data_qa::preflight(&request),
-        "import-batch" => data_qa::batch(&store,&catalog,&request),
+        "import-batch" => data_qa::batch(&store, &catalog, &request),
         "tts-view" => store.tts_view(&catalog, &request.id),
         "image-bf16-view" => Ok(json!({"model": store.bf16_view(&catalog, true)?})),
         "download" | "import" | "migrate" | "verify" | "get" | "remove" => {
@@ -996,20 +1012,24 @@ fn main() {
         println!("umeko-local-capabilities {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let result = if env::args().nth(1).as_deref()==Some("--control") {
+    let result = if env::args().nth(1).as_deref() == Some("--control") {
         use std::io::BufRead;
-        let mut line=String::new();
-        let _=io::stdin().lock().take(65536).read_line(&mut line);
+        let mut line = String::new();
+        let _ = io::stdin().lock().take(65536).read_line(&mut line);
         std::thread::spawn(|| {
-            let mut frame=String::new();
-            if io::stdin().read_line(&mut frame).is_ok() && (frame.trim()=="cancel" || frame.is_empty()) {
-                data_qa::CANCELLED.store(true,std::sync::atomic::Ordering::Release);
+            let mut frame = String::new();
+            if io::stdin().read_line(&mut frame).is_ok()
+                && (frame.trim() == "cancel" || frame.is_empty())
+            {
+                data_qa::CANCELLED.store(true, std::sync::atomic::Ordering::Release);
             }
         });
         serde_json::from_str(&line)
-    } else {serde_json::from_reader(io::stdin().lock().take(64 * 1024))}
-        .context("Invalid local asset request")
-        .and_then(run);
+    } else {
+        serde_json::from_reader(io::stdin().lock().take(64 * 1024))
+    }
+    .context("Invalid local asset request")
+    .and_then(run);
     match result {
         Ok(value) => println!("{}", json!({"ok":true,"result":value})),
         Err(error) => {

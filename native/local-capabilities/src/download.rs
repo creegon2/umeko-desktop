@@ -1,17 +1,15 @@
-#[cfg(test)]
-use std::thread;
 use anyhow::{Context, Result, bail};
 use reqwest::{
-    StatusCode, Url,
-    Client,
+    Client, StatusCode, Url,
     header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, RANGE},
 };
+#[cfg(test)]
+use std::thread;
 use std::{
     error::Error,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::Path,
-
     time::{Duration, Instant},
 };
 
@@ -42,20 +40,29 @@ pub fn fetch(
     if partial_bytes(path, total)? == total {
         return Ok(None);
     }
-    let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     let mut failures = Vec::new();
     for (index, route) in routes.iter().enumerate() {
         let alternate = index + 1 < routes.len();
         let failure = match &route.client {
             Ok(client) => {
-                match runtime.block_on(fetch_on_route(client, url, path, total, alternate, |state, bytes, rate| {
-                    let state = if state == "connecting" && index > 0 {
-                        "switching-route"
-                    } else {
-                        state
-                    };
-                    progress(state, bytes, rate, route.id)
-                }))? {
+                match runtime.block_on(fetch_on_route(
+                    client,
+                    url,
+                    path,
+                    total,
+                    alternate,
+                    |state, bytes, rate| {
+                        let state = if state == "connecting" && index > 0 {
+                            "switching-route"
+                        } else {
+                            state
+                        };
+                        progress(state, bytes, rate, route.id)
+                    },
+                ))? {
                     None => return Ok(Some(route.id)),
                     Some(reason) => reason,
                 }
@@ -73,12 +80,12 @@ pub fn fetch(
 
 // Keep the same future alive across short wakeups. Dropping a timed-out
 // blocking Read would lose a usable stream on slow links.
-async fn interruptible<F:std::future::Future>(future:F) -> Result<F::Output> {
+async fn interruptible<F: std::future::Future>(future: F) -> Result<F::Output> {
     let mut pending = std::pin::pin!(future);
     loop {
         crate::data_qa::checkpoint()?;
-        if let Ok(value)=tokio::time::timeout(Duration::from_secs(1),&mut pending).await {
-            return Ok(value)
+        if let Ok(value) = tokio::time::timeout(Duration::from_secs(1), &mut pending).await {
+            return Ok(value);
         }
     }
 }
@@ -109,7 +116,7 @@ async fn fetch_on_route(
             0,
         );
         if attempt > 0 {
-            interruptible(tokio::time::sleep(Duration::from_secs(1 << (attempt-1)))).await?;
+            interruptible(tokio::time::sleep(Duration::from_secs(1 << (attempt - 1)))).await?;
         }
         let mut request = client.get(url.clone()).header(ACCEPT_ENCODING, "identity");
         if offset > 0 {
@@ -211,13 +218,26 @@ async fn fetch_on_route(
         let mut last_update = Instant::now();
         progress("downloading", received, 0);
         loop {
-            let buffer=match interruptible(response.chunk()).await {
-                Err(cancelled)=>{file.sync_data()?;return Err(cancelled)}
-                Ok(Ok(Some(chunk)))=>chunk,
-                Ok(Ok(None))=>{failure="EOF".into();break},
-                Ok(Err(e))=>{failure=e.without_url().to_string();break}
+            let buffer = match interruptible(response.chunk()).await {
+                Err(cancelled) => {
+                    file.sync_data()?;
+                    return Err(cancelled);
+                }
+                Ok(Ok(Some(chunk))) => chunk,
+                Ok(Ok(None)) => {
+                    failure = "EOF".into();
+                    break;
+                }
+                Ok(Err(e)) => {
+                    failure = if e.is_timeout() {
+                        "read timeout".into()
+                    } else {
+                        format!("{:#}", anyhow::Error::new(e.without_url()))
+                    };
+                    break;
+                }
             };
-            let size=buffer.len();
+            let size = buffer.len();
             if received + size as u64 > total {
                 drop(file);
                 fs::remove_file(path)?;
