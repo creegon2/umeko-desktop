@@ -139,11 +139,13 @@ class ClickRoutingTests(unittest.TestCase):
                                  ("src\\a.py", "src\\a.py", "和"),
                                  ("项目/main.py", "项目/main.py", "示例")])
         b = self.backend
-        self.assertEqual(b.conversationLinkTarget("项目\\说明.md", "修改了 示例"), "示例 项目\\说明.md")
+        # Backslashes separate folders only on Windows; slashes work everywhere.
+        sep = "\\" if os.name == "nt" else "/"
+        self.assertEqual(b.conversationLinkTarget(f"项目{sep}说明.md", "修改了 示例"), f"示例 项目{sep}说明.md")
         self.assertEqual(b.conversationLinkTarget("项目/main.py", "示例"), "示例 项目/main.py")
-        self.assertEqual(b.conversationLinkTarget("src\\a.py", "和"), "src\\a.py")
-        self.assertEqual(b.openConversationFile(b.conversationLinkTarget("项目\\说明.md", "修改了 示例"))["action"], "preview")
-        self.assertEqual(b.conversationFilePath(b.conversationLinkTarget("项目\\说明.md", "修改了 示例")),
+        self.assertEqual(b.conversationLinkTarget(f"src{sep}a.py", "和"), f"src{sep}a.py")
+        self.assertEqual(b.openConversationFile(b.conversationLinkTarget(f"项目{sep}说明.md", "修改了 示例"))["action"], "preview")
+        self.assertEqual(b.conversationFilePath(b.conversationLinkTarget(f"项目{sep}说明.md", "修改了 示例")),
                          str(self.workspace / "说明.md"))
 
     def test_previewable_image_folder_and_other_files(self):
