@@ -76,15 +76,23 @@ fn main() -> anyhow::Result<()> {
             (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<std::ffi::c_void>(),
             size_of_val(&limits) as u32,
         ))?;
+        let err = stderr.as_raw_handle();
+        let mut flags = 0;
+        let valid_err = !err.is_null()
+            && err != INVALID_HANDLE_VALUE
+            && GetHandleInformation(err, &mut flags) != 0;
         let si = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             dwFlags: STARTF_USESTDHANDLES,
             hStdInput: child_in.as_raw_handle(),
             hStdOutput: child_out.as_raw_handle(),
-            hStdError: stderr.as_raw_handle(),
+            hStdError: if valid_err { err } else { std::ptr::null_mut() },
             ..Default::default()
         };
         for h in [si.hStdInput, si.hStdOutput, si.hStdError] {
+            if h.is_null() {
+                continue;
+            }
             check(SetHandleInformation(
                 h,
                 HANDLE_FLAG_INHERIT,
@@ -128,21 +136,32 @@ fn main() -> anyhow::Result<()> {
         drop(job);
     });
     let mut stdout = io::stdout().lock();
-    for line in io::BufReader::new(output).lines() {
-        let line = line?;
-        if line.contains(".csv") {
-            let mut msg: serde_json::Value = serde_json::from_str(&line)?;
-            if let Some(result) = msg.get_mut("result") {
-                // v0.0.2-pre returns a private path in both MCP representations.
-                publish(result, &home, &exports)?;
-            }
-            writeln!(stdout, "{}", msg)?;
-        } else {
-            writeln!(stdout, "{}", line)?;
-        }
+    let mut reader = io::BufReader::new(output);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        forward(&line, &mut stdout, &home, &exports)?;
         stdout.flush()?;
+        line.clear();
     }
     drop(process);
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn forward(
+    line: &[u8],
+    output: &mut impl std::io::Write,
+    home: &std::path::Path,
+    exports: &std::path::Path,
+) -> anyhow::Result<()> {
+    if let Ok(mut msg) = serde_json::from_slice::<serde_json::Value>(line)
+        && let Some(result) = msg.get_mut("result")
+    {
+        publish(result, home, exports)?;
+        writeln!(output, "{}", msg)?;
+    } else {
+        output.write_all(line)?;
+    }
     Ok(())
 }
 
@@ -157,9 +176,15 @@ fn publish(
         Value::Object(fields) => {
             if let Some(Value::String(path)) = fields.get_mut("csv") {
                 let src = std::path::Path::new(path);
-                if src.parent() == Some(home) && src.extension().is_some_and(|ext| ext == "csv") {
-                    let src = src.canonicalize()?;
-                    anyhow::ensure!(src.parent() == Some(home.canonicalize()?.as_path()));
+                if src
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+                    && let Ok(src) = src.canonicalize()
+                    && let Some(parent) = src.parent()
+                    && parent
+                        .as_os_str()
+                        .eq_ignore_ascii_case(home.canonicalize()?.as_os_str())
+                {
                     let dest = exports.join(src.file_name().unwrap());
                     let mut tmp = tempfile::NamedTempFile::new_in(exports)?;
                     std::io::copy(&mut std::fs::File::open(src)?, &mut tmp)?;
@@ -205,5 +230,15 @@ fn publishes_complete_csv_without_exposing_the_home() -> anyhow::Result<()> {
     let text: serde_json::Value =
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
     assert_eq!(text, result["structuredContent"]);
+    Ok(())
+}
+
+#[test]
+fn forwards_non_json_without_altering_line_endings() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = b"diagnostic example.csv\r\n";
+    let mut output = Vec::new();
+    forward(input, &mut output, dir.path(), dir.path())?;
+    assert_eq!(output, input);
     Ok(())
 }

@@ -344,7 +344,10 @@ class Cowork(QObject):
         if not self.active or self.activeRole or self.b.kernelBusy or self.b.sessionFiles.busy or not (text.strip() or source.attachments):
             return False
         if not self.b.store.data.get('selectedModel') and not self.b.modelGroupSelected:
-            self.b.toast.emit(self._local(('请先选择可用的模型', 'Choose an available model first')))
+            if data_qa.SUPPORTED and self._launch_type == 'data':
+                self.b.toast.emit('请先选择模型再发送，刚才的内容已保留。')
+            else:
+                self.b.toast.emit(self._local(('请先选择可用的模型', 'Choose an available model first')))
             return False
         type_id = self._launch_type or 'office'
         category = self.categories.get(type_id)

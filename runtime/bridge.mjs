@@ -30,7 +30,7 @@ import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, automaticVisionView } from "./auxiliary-vision.mjs";
 import { createWidgetMessages, createLoopReview, widgetMessageView } from "./widget-messages.mjs";
-import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
+import { privateDataBlock, createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
 import { coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
@@ -494,7 +494,7 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
   beforeInterrupt:()=>{clearDialogs(); commandCancellation++; piCommands.clear();}});
 const dialogs = new Map();
 let permissionPolicy = { mode: "auto", language: "en" };
-const currentToolPolicy = () => ({ ...permissionPolicy, powerShellEnabled: powerShellEnabled() });
+const currentToolPolicy = () => ({ ...permissionPolicy, windowsSandbox, powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
 function clearDangerousApproval() {
   permissionPolicy = {...permissionPolicy, dangerousAllowed: false};
@@ -591,15 +591,10 @@ async function bindSession(session) {
   const originalBeforeToolCall = session.agent.beforeToolCall;
   session.agent.beforeToolCall = async (...args) => {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
-    if (windowsSandbox?.enabled && windowsSandbox.denyRead) {
-      const root = canonicalPath(windowsSandbox.denyRead).toLowerCase();
-      const request = args[0]?.args ?? {};
-      for (const target of [request.path, request.file_path, request.directory]) {
-        if (typeof target !== "string") continue;
-        const actual = canonicalPath(resolve(session.sessionManager.getCwd(), target)).toLowerCase();
-        if (actual === root || actual.startsWith(root + "\\")) return {block:true,reason:permissionPolicy.language === "en" ? "Data Q&A's internal data folder can't be accessed directly." : "问数的内部数据目录不能直接访问。"};
-      }
-    }
+    const call = args[0];
+    const denied = privateDataBlock(currentToolPolicy(), call?.toolCall?.name, call?.args,
+      session.sessionManager.getCwd());
+    if (denied) return denied;
     const result = await originalBeforeToolCall?.apply(session.agent,args);
     return blockedSessions.has(session) ? {block:true,reason:"This run was stopped"} : result;
   };

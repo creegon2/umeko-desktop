@@ -54,7 +54,19 @@ pub fn expanded(path: &Path) -> Result<u64> {
     Ok(size)
 }
 
+const INVALID: &str = "这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。";
+
 fn table(path: &Path) -> Result<()> {
+    inspect_table(path).map_err(|err| {
+        if err.is::<std::io::Error>() || err.is::<zip::result::ZipError>() {
+            anyhow!(INVALID)
+        } else {
+            err
+        }
+    })
+}
+
+fn inspect_table(path: &Path) -> Result<()> {
     let ext = path
         .extension()
         .unwrap_or_default()
@@ -100,14 +112,17 @@ fn table(path: &Path) -> Result<()> {
             bail!("这个文件设了密码。请在 Excel 里取消密码后重新拖入。")
         }
     }
-    if book.by_name("xl/workbook.xml").is_err() {
+    if !book
+        .file_names()
+        .any(|name| name.eq_ignore_ascii_case("xl/workbook.xml"))
+    {
         bail!("这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。")
     }
     for i in 0..book.len() {
-        if !book
-            .by_index_raw(i)?
-            .name()
-            .starts_with("xl/worksheets/sheet")
+        let name = book.by_index_raw(i)?.name().to_ascii_lowercase();
+        if !name
+            .strip_prefix("xl/worksheets/")
+            .is_some_and(|leaf| !leaf.contains('/') && leaf.ends_with(".xml"))
         {
             continue;
         }
@@ -145,7 +160,9 @@ pub fn preflight(req: &Request) -> Result<Value> {
     }
     fs::create_dir_all(&req.path)?;
     let input = req.paths.iter().try_fold(0u64, |n, p| {
-        fs::metadata(p).map(|m| n.saturating_add(m.len()))
+        fs::metadata(p)
+            .map(|m| n.saturating_add(m.len()))
+            .map_err(|_| anyhow!(INVALID))
     })?;
     space(&req.path, reserve(input).max(1))?;
     Ok(json!({"ok":true}))

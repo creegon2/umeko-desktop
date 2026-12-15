@@ -18,19 +18,31 @@ Item {
     required property var requestInspector
     property bool current: false
     property bool blocked: false
-    Text {
+    Rectangle {
         z: 20
+        radius: 6
+        color: Theme.surface
+        width: progressLabel.implicitWidth + 20
+        height: progressLabel.implicitHeight + 10
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        color: Theme.muted
+        anchors.topMargin: 8
         readonly property var transfer: backend.localCapabilities?.downloads
-        visible: pane.current && backend.cowork?.dataQuestionActive && transfer?.active === "data-qa"
-        text: {
-            if (!visible) return ""
-            const members = Object.values(transfer.progress || {})
-            const total = members.reduce((n,x) => n + Number(x.total || 0), 0)
-            const done = members.reduce((n,x) => n + Number(x.bytes || 0), 0)
-            return I18n.t("首次使用，正在准备问数组件：%1%").replace("%1", total ? Math.floor(100*done/total) : 0)
+        visible: pane.current && backend.cowork?.dataQuestionActive && ["data-qa", "data-qa-engine", "data-qa-bge-base-zh"].includes(transfer?.active)
+        Text {
+            id: progressLabel
+            anchors.centerIn: parent
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(12)
+            readonly property var transfer: parent.transfer
+            text: {
+                if (!visible || !transfer) return ""
+                const members = Object.values(transfer.progress || {})
+                    const total = members.reduce((n,x) => n + Number(x.total || 0), 0)
+                    const done = members.reduce((n,x) => n + Number(x.bytes || 0), 0)
+                return I18n.t("首次使用，正在准备问数组件：%1%").replace("%1", total ? Math.floor(100*done/total) : 0)
+            }
         }
     }
     property bool initialized: false

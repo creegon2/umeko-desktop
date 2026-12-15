@@ -250,6 +250,8 @@ class PiControllerMixin:
             metadata = self.store.data["sessionMeta"].pop(old_id, {})
             metadata.pop("dangerousAllowed", None)
             self.store.data["sessionMeta"].setdefault(record.id, {}).update(metadata)
+            if metadata:
+                self.store.save()
         if record.file or record.action == "prompt":
             self._index_record(record)
             if record.extension_modes or record.skill_modes or record.blocked_tools: self.store.save()
@@ -416,6 +418,11 @@ class PiControllerMixin:
         if record.busy or record.approval or self._kernel_busy:
             return False
         if record.process and record.process.state() == QProcess.NotRunning:
+            self._pool.retire(record)
+        if (getattr(record, 'data_requested', False) and record.stale
+                and record.process and not getattr(record, 'data_lease', None)):
+            if record.subagents_active or record.background_jobs_active:
+                return False
             self._pool.retire(record)
         if ((record.stale and not (record.ready and record.background_jobs_active)) or
                 (record.process and not (record.ready or record.prewarming))):

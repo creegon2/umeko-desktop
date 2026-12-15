@@ -131,6 +131,7 @@ jobs:
             tests/pi-upgrade.test.mjs \
             runtime/test-remote-*.mjs \
             tests/windows-sandbox.test.mjs \
+            tests/data-qa.test.mjs \
             tests/windows-sandbox-mcp.test.mjs \
             tests/mcp-connection-pool.test.mjs \
             runtime/test-plugin-session-permissions.mjs \

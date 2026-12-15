@@ -36,6 +36,17 @@ def release(record):
         record.stale = bool(record.process)
 
 
+def retire_idle(pool):
+    records = [r for r in tuple(pool.records.values()) if getattr(r, 'data_lease', None)
+               or (getattr(r, 'data_requested', False) and r.process)]
+    if any(r.busy or getattr(r,'subagents_active',False) or getattr(r,'background_jobs_active',False)
+           for r in records):
+        raise ValueError('问数正在运行，请先停止相关对话再删除。')
+    for record in records:
+        pool.retire(record)
+        record.data_requested = False
+
+
 class DataQA:
     def __init__(self, cowork):
         self.cowork = cowork
@@ -67,7 +78,7 @@ class DataQA:
             raise ValueError('当前工作区包含问数的内部数据目录，请换一个工作区。')
         return key, home, work / 'exports' / key
 
-    def guard(self, record, files, provider, model, intent=None):
+    def guard(self, record, files, provider, model, intent=None, *, overview=False):
         try:
             if self.b.store.data['agent'].get('safeMode'):
                 release(record)
@@ -80,9 +91,11 @@ class DataQA:
                     self.b.gateway.resolve(model, provider)
                 except ValueError:
                     raise ValueError('请先选择模型再发送，刚才的内容已保留。') from None
-            _, home, _ = self.paths(record)
+            home = self.cowork.root / 'data-private' if overview else self.paths(record)[1]
             self.manager._request(self.manager._root, 'table-check', path=str(home),
                                   paths=[item['path'] for item in files])
+            if self.manager.activeOperation == 'remove' and self.manager.activeAsset in ASSETS:
+                raise ValueError('问数正在运行，请先停止相关对话再删除。')
             if not self.installed():
                 if intent is not None:
                     self.waiting[record.key] = (record, intent, tuple(item['path'] for item in files))
@@ -96,6 +109,8 @@ class DataQA:
                     release(record)
                 if record.process and not getattr(record, 'data_lease', None):
                     record.stale = True
+                if record.process and record.stale and not getattr(record, 'data_lease', None) and record.busy:
+                    return False
                 record.data_requested = True
             return True
         except (ValueError, RuntimeError, OSError) as error:
@@ -110,10 +125,10 @@ class DataQA:
         selected = self.b.store.data
         pair = (GROUP_PROVIDER, GROUP_MODEL) if self.b.modelGroupSelected else (
             selected.get('selectedProvider'), selected.get('selectedModel'))
-        self.guard(record, record.attachments, *pair)
+        self.guard(record, record.attachments, *pair, overview=overview)
 
     def finished(self, _name, result):
-        if not self.waiting or not self.installed() or not result.get('ok') or (result.get('value') or {}).get('state') == 'error':
+        if not self.waiting or not self.installed() or not result.get('ok') or (result.get('value') or {}).get('state') in ('error', 'paused'):
             return
         waiting, self.waiting = self.waiting, {}
         for record, text, files in waiting.values():
