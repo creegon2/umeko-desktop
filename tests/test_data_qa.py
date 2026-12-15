@@ -292,6 +292,25 @@ class ReviewRegressions(unittest.TestCase):
             qa.finished('prepare',{'ok':True,'value':{}})
             backend.send.assert_called_once_with('question')
 
+    def test_active_data_removal_hint_before_generic_task_hint(self):
+        pool = NS(records={})
+        host = NS(_pool=pool, _models_busy=lambda: True)
+        manager = NS(b=host, _managed_accounts=lambda: {})
+        pool.protected = lambda r: r.busy
+        activity = lambda: LocalCapabilities.activity.fget(manager)
+        unrelated = NS(busy=True, process=object())
+        pool.records["other"] = unrelated
+        self.assertFalse(activity()["dataQaBusy"])
+        session = NS(busy=True, data_requested=True, process=object(), data_lease=None)
+        pool.records["qa"] = session
+        self.assertTrue(activity()["dataQaBusy"])
+        session.busy = False
+        self.assertFalse(activity()["dataQaBusy"])
+        qml = (ROOT / "app/qml/LocalCapabilitiesDialog.qml").read_text(encoding="utf-8")
+        self.assertLess(qml.index('packageId === "data-qa" && activity.dataQaBusy'),
+                        qml.index("if (activity.modelsBusy)"))
+        self.assertIn('I18n.t("问数正在运行，请先停止相关对话再删除。")', qml)
+
     def test_removal_retirement(self):
         from app.data_qa import retire_idle
         live=NS(busy=False,data_requested=True,data_lease=None,process=object())

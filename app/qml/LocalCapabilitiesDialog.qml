@@ -63,6 +63,8 @@ PidPopup {
         if (providerActivity === "managing") return I18n.t("供应商正在登录或刷新，请稍后操作。")
         if (providerActivity === "stopping") return I18n.t("正在释放本地能力，请稍后操作。")
         if (providerActivity === "running") return I18n.t("此能力正在使用，请等待调用结束或点击「停止能力占用」。")
+        if (packageId === "data-qa" && activity.dataQaBusy)
+            return I18n.t("问数正在运行，请先停止相关对话再删除。")
         if (activity.modelsBusy) return I18n.t("会话任务进行中，结束后可删除或卸载。")
         if (!manager.busy) return ""
         const downloads = manager.downloads
@@ -165,7 +167,8 @@ PidPopup {
         else if (downloads.queued.includes(asset.id) || (!asset.optional &&
                 (downloads.active === asset.capability || downloads.queued.includes(asset.capability))))
             state = "queued"
-        else if (downloads.paused?.includes(asset.id)) state = "paused"
+        else if (downloads.paused?.includes(asset.id) ||
+                 (asset.partialBytes > 0 && downloads.paused?.includes(asset.capability))) state = "paused"
         else if (asset.partialBytes > 0) state = "interrupted"
         else if (downloads.failed[asset.id]) state = "failed"
         return state ? { state: state, bytes: asset.partialBytes || 0, total: asset.source.bytes } : null

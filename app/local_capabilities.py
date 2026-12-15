@@ -355,9 +355,11 @@ class LocalCapabilities(QObject):
 
     @Property('QVariantMap', notify=activityChanged)
     def activity(self):
+        from .data_qa import data_busy, data_records
         pool = self.b._pool
         return {'providers': {key: self._activity(identifier) for key, identifier in self._managed_accounts().items()},
                 'tasks': any(pool.protected(record) for record in pool.records.values()),
+                'dataQaBusy': data_busy(data_records(pool)),
                 'modelsBusy': self.b._models_busy()}
 
     def _interrupt(self, identifiers):

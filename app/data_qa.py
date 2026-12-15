@@ -36,11 +36,19 @@ def release(record):
         record.stale = bool(record.process)
 
 
+def data_records(pool):
+    return [r for r in tuple(pool.records.values()) if getattr(r, 'data_lease', None)
+            or (getattr(r, 'data_requested', False) and r.process)]
+
+
+def data_busy(records):
+    return any(r.busy or getattr(r, 'subagents_active', False) or getattr(r, 'background_jobs_active', False)
+               for r in records)
+
+
 def retire_idle(pool):
-    records = [r for r in tuple(pool.records.values()) if getattr(r, 'data_lease', None)
-               or (getattr(r, 'data_requested', False) and r.process)]
-    if any(r.busy or getattr(r,'subagents_active',False) or getattr(r,'background_jobs_active',False)
-           for r in records):
+    records = data_records(pool)
+    if data_busy(records):
         raise ValueError('问数正在运行，请先停止相关对话再删除。')
     for record in records:
         pool.retire(record)

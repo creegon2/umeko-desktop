@@ -63,3 +63,37 @@ test('bridge beforeToolCall and shared subagent hook enforce identical private-r
   policy.windowsSandbox.enabled=false;
   assert.equal(await hook({toolName:'read',input:{path:file}},{cwd}),undefined);
 });
+test('the Pi stdio child preserves local gateway bypass entries in both spellings', {timeout: 15000}, async t => {
+  const {StdioTransport} = await import('../runtime/node_modules/@earendil-works/pi-mcp/dist/transports/stdio.js');
+  const code = readFileSync(new URL('../runtime/bridge.mjs', import.meta.url), 'utf8');
+  const setup = code.split('\n').filter(line => /^process\.env\.(NO_PROXY|no_proxy) =/.test(line)).join('\n');
+  const env = {NO_PROXY: 'fixture.invalid'};
+  Function('process', setup)({env});
+  const child = new StdioTransport({
+    command: process.execPath,
+    args: ['-e', 'console.log(JSON.stringify({jsonrpc:"2.0",method:"ready",params:[process.env.NO_PROXY,process.env.no_proxy]}));process.stdin.resume()'],
+    env,
+  });
+  t.after(() => child.close());
+  const result = await new Promise((resolve, reject) => {
+    child.onMessage(message => resolve(message.params));
+    child.onError(reject);
+    child.start().catch(reject);
+  });
+  for (const value of result) {
+    for (const host of ['fixture.invalid', '127.0.0.1', 'localhost', '::1']) {
+      assert.ok(value.split(',').includes(host), host);
+    }
+  }
+});
+test('a paused pair labels the partial component as paused and leaves untouched members alone', () => {
+  const code = readFileSync(new URL('../app/qml/LocalCapabilitiesDialog.qml', import.meta.url), 'utf8');
+  const body = code.slice(code.indexOf('function componentTransfer('), code.indexOf('function packageStatus('));
+  const downloads = {progress:{}, queued:[], failed:{}, paused:['data-qa']};
+  const transfer = Function('manager','ready',body + '\nreturn componentTransfer;')({downloads}, () => false);
+  const engine = {id:'data-qa-engine', capability:'data-qa', partialBytes:12, source:{bytes:50}};
+  assert.equal(transfer(engine).state, 'paused');
+  assert.equal(transfer({...engine,id:'data-qa-bge-base-zh', partialBytes:0}), null);
+  downloads.paused = [];
+  assert.equal(transfer(engine).state, 'interrupted');
+});
