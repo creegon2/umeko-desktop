@@ -151,14 +151,18 @@ class DataQA(unittest.TestCase):
     def test_route_and_cancel_belong_to_one_job(self):
         from threading import Event
         route=Mock(return_value={'ok': True})
-        network=NS(route=route,scope='test')
+        network=NS(route=route,scope='test',coding_scope='coding')
         def start(key, action, **kwargs):
             return action('root',Mock())
-        manager=NS(_pending=None,_rows={},_start=start,prepare=Mock(),b=NS(cowork=NS(webNetwork=network)),
+        manager=NS(_pending=None,_rows={},_start=start,prepare=Mock(),b=NS(cowork=NS(webNetwork=network),store=NS(data={'desktop':{'coworkEnabled':True}})),
                    _download_active='data-qa',_cancel_transfer=Event())
         LocalCapabilities.enqueue(manager,'download','data-qa')
         manager.prepare.call_args.kwargs['route']('https://github.com/example/release')
         route.assert_called_once_with({'scope':'test','url':'https://github.com/example/release'})
+        manager.b.store.data['desktop']['coworkEnabled']=False
+        LocalCapabilities.enqueue(manager,'download','data-qa')
+        manager.prepare.call_args.kwargs['route']('https://github.com/example/release')
+        self.assertEqual(route.call_args.args[0]['scope'],'coding')
         LocalCapabilities.cancelDataDownload(manager)
         self.assertTrue(manager._cancel_transfer.is_set())
 
@@ -191,10 +195,16 @@ class DataQA(unittest.TestCase):
             csv.write_bytes(b'region,amount\nA,9\n')
             self.assertTrue(check(csv)['ok'])
             sheet=root/'book.xlsx'
+            for bad in [root/'absent.xlsx', sheet]:
+                if bad == sheet:
+                    bad.write_bytes(b'not a workbook')
+                with self.assertRaises(ValueError) as exc:
+                    check(bad)
+                self.assertEqual(str(exc.exception),'这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。')
             for xml, valid in [(b'<sheetData/>',False),(b'<sheetData><row><c><v>1</v></c></row></sheetData>',True)]:
                 with zipfile.ZipFile(sheet,'w') as book:
                     book.writestr('xl/workbook.xml','<workbook/>')
-                    book.writestr('xl/worksheets/sheet1.xml',xml)
+                    book.writestr('XL/Worksheets/Regional.XML',xml)
                 if valid:
                     self.assertTrue(check(sheet)['ok'])
                 else:
@@ -229,3 +239,78 @@ class DataQA(unittest.TestCase):
         check = subprocess.run(['git','grep','-l','-F',marker,'--','.'],cwd=ROOT,
                                capture_output=True, text=True, encoding='utf8')
         self.assertEqual(check.returncode, 1, check.stdout or check.stderr)
+class ReviewRegressions(unittest.TestCase):
+    def test_upgrade_saved_category(self):
+        from app import data_qa
+        from app.cowork import Cowork
+        from app.cowork_catalog import BUILTINS
+        from copy import deepcopy
+        with tempfile.TemporaryDirectory() as td, patch.object(data_qa,'SUPPORTED',True):
+            cow=Cowork.__new__(Cowork)
+            cow.registry=Path(td)/'roles.json'
+            cow.b=NS(_sessions=[])
+            cow._error=''
+            cow._skills=[]
+            cow._bundled_skill_ids=set()
+            cow.profiles={}
+            initial={r['id']:deepcopy(r) for r in BUILTINS}
+            old=deepcopy(initial['data'])
+            old.update(name=old['name'][0],description=old['description'][0],prompt='custom prompt',
+                       tools=['read','write'],skills=['office-artifacts'])
+            cow.registry.write_text(json.dumps({'types':[old],'instances':[],'publicCapabilities':True}),encoding='utf8')
+            cow.defaults=data_qa.configure(initial)
+            cow.categories=dict(cow.defaults)
+            cow._load()
+            self.assertEqual(cow._error,'')
+            data=cow.categories['data']
+            self.assertEqual(data['name'],('问数','Data Q&A'))
+            self.assertEqual(data['tools'],['read','write'])
+            self.assertEqual(data['prompt'],'custom prompt')
+            self.assertIn('office-artifacts',data['skills'])
+
+    def test_pending_promotion_and_finished_resend(self):
+        from app.controller_runtime import PiControllerMixin
+        from app.pi_sessions import SessionState
+        from app import data_qa
+        r=SessionState()
+        r.id='pending-'+r.key
+        r.cowork='profile'
+        r.draft='question'
+        r.attachments=[{'path':'x.csv'}]
+        key='1'*32
+        store=NS(data={'sessionMeta':{r.id:{'dataQaId':key}}},save=Mock())
+        backend=NS(store=store,_sessions=[],_closing=False,_view=r,send=Mock(),_index_record=Mock())
+        PiControllerMixin._record_info(backend,r,{'id':'durable'})
+        store.save.assert_called_once()
+        self.assertEqual(store.data['sessionMeta']['durable']['dataQaId'],key)
+        backend.localCapabilities=Mock()
+        backend.localCapabilities.paths.return_value={'entry':'installed'}
+        with patch.object(data_qa,'SUPPORTED',True), patch.object(data_qa.QTimer,'singleShot',side_effect=lambda delay,fn:fn()):
+            qa=data_qa.DataQA(NS(b=backend,profiles={'profile':{'typeId':'data'}}))
+            qa.waiting[r.key]=(r,'question',('x.csv',))
+            qa.finished('prepare',{'ok':True,'value':{}})
+            qa.finished('prepare',{'ok':True,'value':{}})
+            backend.send.assert_called_once_with('question')
+
+    def test_removal_retirement(self):
+        from app.data_qa import retire_idle
+        live=NS(busy=False,data_requested=True,data_lease=None,process=object())
+        busy=NS(busy=True,data_lease=object(),process=None)
+        pool=NS(records={'live':live,'busy':busy},retire=Mock())
+        with self.assertRaisesRegex(ValueError,'问数正在运行'):
+            retire_idle(pool)
+        pool.retire.assert_not_called()
+        busy.busy=False
+        retire_idle(pool)
+        self.assertEqual(pool.retire.call_count,2)
+        self.assertFalse(live.data_requested)
+
+    def test_overview_without_session(self):
+        from app import data_qa
+        with tempfile.TemporaryDirectory() as td, patch.object(data_qa,'SUPPORTED',True):
+            b=NS(store=NS(data={'agent':{},'selectedProvider':'a','selectedModel':'x','sessionMeta':{}}),
+                 modelGroupSelected=False,localCapabilities=Mock(),gateway=Mock())
+            cow=NS(active=True,activeRole='',_launch_type='data',root=Path(td),b=b,profiles={})
+            data_qa.DataQA(cow).dropped(NS(cowork='',attachments=[{'path':'x.csv'}]))
+            self.assertFalse(b.store.data['sessionMeta'])
+            self.assertEqual(b.localCapabilities._request.call_args.kwargs['path'],str(Path(td)/'data-private'))

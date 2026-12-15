@@ -62,9 +62,8 @@ async fn run(home: &Path, temp: &Path, workspace: &Path, cwd: &Path, level: &str
         && flag == "--deny-read"
     {
         let path = PathBuf::from(path);
-        if path.exists() {
-            denied.push(AbsolutePathBuf::try_from(dunce::canonicalize(path)?)?);
-        }
+        std::fs::create_dir_all(&path).context("prepare private data directory")?;
+        denied.push(AbsolutePathBuf::try_from(dunce::canonicalize(path)?)?);
         rest
     } else { command };
     let stdin_open = !search && command.first().is_some_and(|arg| arg == "--stdin-open");

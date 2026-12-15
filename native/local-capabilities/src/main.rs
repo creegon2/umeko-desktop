@@ -731,7 +731,32 @@ impl Store<'_> {
                 }
             }
         }
-        fs::remove_dir_all(folder).context("Could not remove installed asset files")?;
+        if asset.capability == "data-qa" {
+            // Move the whole version out of the live catalog before deleting any member.
+            let trash = Builder::new()
+                .prefix(".remove-")
+                .tempdir_in(folder.parent().unwrap())?;
+            let target = trash.path().join("retired");
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match fs::rename(&folder, &target) {
+                    Ok(()) => break,
+                    Err(e)
+                        if cfg!(windows)
+                            && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                            && std::time::Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100))
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            trash
+                .close()
+                .context("Could not remove retired asset files")?;
+        } else {
+            fs::remove_dir_all(folder).context("Could not remove installed asset files")?;
+        }
         self.row(asset)
     }
 

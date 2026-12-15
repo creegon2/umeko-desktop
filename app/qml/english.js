@@ -19,7 +19,8 @@ var strings = {
   "这个文件不是问数需要的文件，或者版本不对。": "This file isn't one Data Q&A needs, or it's the wrong version.",
   "还缺这些文件：%1": "Still missing: %1",
   "这台电脑的系统暂不支持问数。": "Data Q&A isn't available on this system.",
-  "问数正在使用这个组件，请先关闭相关对话再删除。": "Data Q&A is using this component. Close the conversations that use it, then remove it.",
+  "已暂停": "Paused",
+  "问数正在运行，请先停止相关对话再删除。": "Data Q&A is running. Stop the conversations that use it, then remove it.",
 
   "全局智能体拥有独立、持久的上下文。可与普通会话或其他全局智能体直接通信，跟踪进度与结果。": "Super Agents keep their own conversations and exchange messages, progress and results with other agents and chats.",
   "全局智能体拥有独立的对话和上下文，可以与普通会话或其他全局智能体直接通信。": "Super Agents have independent conversations and can message other agents and ordinary sessions directly.",

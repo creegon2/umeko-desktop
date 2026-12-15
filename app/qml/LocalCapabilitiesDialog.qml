@@ -9,7 +9,7 @@ PidPopup {
     FileDialog {
         id: dataFiles
         fileMode: FileDialog.OpenFiles
-        nameFilters: ["ZIP (*.zip)"]
+        nameFilters: ["ZIP (*.zip)", I18n.t("所有文件 (*)")]
         onAccepted: root.manager.importDataFiles(selectedFiles)
     }
     parent: Overlay.overlay
@@ -128,7 +128,7 @@ PidPopup {
             downloading: "下载中", retrying: "正在重新连接…", checking: "正在校验 SHA-256…",
             installing: "正在解压安装…", assembling: "正在合并 BF16 模型…",
             "waiting-idle": "等待当前任务结束后部署", deploying: "正在部署…",
-            interrupted: "下载中断", failed: "下载失败", done: "已安装"
+            paused: "已暂停", interrupted: "下载中断", failed: "下载失败", done: "已安装"
         })[state] || "")
         if (!details || !transfer.total || state === "done" || (state === "queued" && !transfer.bytes)) return label
         const percent = Math.min(100, Math.floor(100 * (transfer.bytes || 0) / transfer.total))
@@ -150,6 +150,7 @@ PidPopup {
             return running || { state: "preparing" }
         }
         if (downloads.queued.some(includes)) return { state: "queued" }
+        if (downloads.paused?.some(includes)) return { state: "paused" }
         if (group.required.concat(group.extras).some(asset => asset.partialBytes > 0)) return { state: "interrupted" }
         if (Object.keys(downloads.failed).some(includes)) return { state: "failed" }
         return null
@@ -164,6 +165,7 @@ PidPopup {
         else if (downloads.queued.includes(asset.id) || (!asset.optional &&
                 (downloads.active === asset.capability || downloads.queued.includes(asset.capability))))
             state = "queued"
+        else if (downloads.paused?.includes(asset.id)) state = "paused"
         else if (asset.partialBytes > 0) state = "interrupted"
         else if (downloads.failed[asset.id]) state = "failed"
         return state ? { state: state, bytes: asset.partialBytes || 0, total: asset.source.bytes } : null
@@ -680,11 +682,15 @@ PidPopup {
             clip: true
             spacing: 8
             header: Column {
+                width: listing.width - 20
+                spacing: 6
                 visible: root.packageId === "data-qa" && !!root.currentPackage
                 height: visible ? implicitHeight : 0
                 Text {
                     color: Theme.muted
-                    width: listing.width - 20
+                    width: parent.width
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.font(12)
                     wrapMode: Text.Wrap
                     text: I18n.t("没有网络时，可以在其他电脑上下载下面两个文件，拷到这台电脑后点「从文件导入」，一起选中即可。文件改过名、选择顺序不同都没关系。")
                 }
@@ -693,6 +699,10 @@ PidPopup {
                     Text {
                         required property var modelData
                         color: Theme.muted
+                        width: parent.width
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                        wrapMode: Text.Wrap
                         text: modelData.source?.filename || ""
                     }
                 }

@@ -104,7 +104,7 @@ def _read_download(executable, request, timeout, progress, cancel=None):
                     activity.clear()
                     deadline = monotonic() + timeout
                 if cancel is not None and cancel.is_set() and not process.stdin.closed:
-                    with suppress(BrokenPipeError):
+                    with suppress(OSError):
                         process.stdin.write('cancel\n')
                         process.stdin.close()
                 if monotonic() >= deadline:
@@ -247,6 +247,7 @@ class LocalCapabilities(QObject):
         self._cancel_transfer = None
         self._download_progress = {}
         self._download_failed = {}
+        self._download_paused = set()
         self._migration = {}
         self._migration_cleanup = None
         self._migration_timer = QTimer(self)
@@ -285,7 +286,7 @@ class LocalCapabilities(QObject):
                 'removing': [key for key, action in self._download_queue.items() if action in REMOVALS],
                 'waiting': list(self._waiting_speech),
                 'deploying': self.activeAsset if self._pending_automatic and not self._download_active else '',
-                'progress': self._download_progress, 'failed': self._download_failed}
+                'progress': self._download_progress, 'failed': self._download_failed, 'paused': sorted(self._download_paused)}
 
     @Property('QVariantMap', notify=migrationChanged)
     def migration(self):
@@ -520,6 +521,9 @@ class LocalCapabilities(QObject):
         if download:
             self._cancel_transfer = Event()
             self._download_active = selector
+            self._download_paused.discard(selector)
+            if selector.startswith('data-qa'):
+                self._download_paused.difference_update(('data-qa','data-qa-engine','data-qa-bge-base-zh'))
             self._download_failed.pop(selector, None)
             self.downloadsChanged.emit()
         self._error = ''
@@ -536,7 +540,10 @@ class LocalCapabilities(QObject):
                 if value and 'snapshot' in value:
                     return value
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-                value = {'state': 'error', 'message': str(exc)}
+                if download and self._cancel_transfer and self._cancel_transfer.is_set():
+                    value = {'state': 'paused'}
+                else:
+                    value = {'state': 'error', 'message': str(exc)}
             try:
                 snapshot = self._catalog_snapshot(root)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
@@ -673,7 +680,9 @@ class LocalCapabilities(QObject):
 
             return self._start(identifier, migrate, operation=operation)
         if operation == 'import' and identifier == 'data-qa':
-            files = self._import_files.pop(identifier)
+            files = self._import_files.pop(identifier, [])
+            if not files:
+                raise ValueError('这个文件不是问数需要的文件，或者版本不对。')
             return self._start(identifier, lambda root: self._request(root, 'import-batch', paths=files),
                                operation=operation)
         if operation not in ('download', 'import', 'verify', 'remove'):
@@ -682,14 +691,15 @@ class LocalCapabilities(QObject):
             route = None
             if identifier == 'data-qa' or self._rows.get(identifier, {}).get('capability') == 'data-qa':
                 network = self.b.cowork.webNetwork
-                route = lambda url: network.route({'scope': network.scope, 'url': url})
+                scope = network.scope if self.b.store.data['desktop'].get('coworkEnabled') else network.coding_scope
+                route = lambda url: network.route({'scope': scope, 'url': url})
             return self._start(identifier, lambda root, report: self.prepare(
                 identifier, root, route=route, publish=False, report=report), operation=operation)
         if operation == 'remove':
             row = self._rows.get(identifier, {})
-            if row.get('capability') == 'data-qa' and any(getattr(r,'data_lease',None)
-                    for r in self.b._pool.records.values()):
-                raise ValueError('问数正在使用这个组件，请先关闭相关对话再删除。')
+            if row.get('capability') == 'data-qa':
+                from .data_qa import retire_idle
+                retire_idle(self.b._pool)
             if not row.get('removable') or row['capability'] == 'provider-package':
                 raise ValueError('只能删除此资产库安装的组件')
             spec = PROVIDERS.get(row['capability'])
@@ -965,6 +975,8 @@ class LocalCapabilities(QObject):
         old = self._rows
         self._platform = platform
         self._rows = rows
+        if all(rows.get(key, {}).get('state') in READY for key in ('data-qa-engine','data-qa-bge-base-zh')):
+            self._download_paused.difference_update(('data-qa','data-qa-engine','data-qa-bge-base-zh'))
         if selected_root:
             self._root = root
             for capability in self._waiting_speech:
@@ -1023,7 +1035,10 @@ class LocalCapabilities(QObject):
             self._migration_progress('failed', 0)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')
         if self._download_active:
-            if self._error:
+            if result['ok'] and value.get('state') == 'paused':
+                self._download_paused.add(self._download_active)
+                self._error = ''
+            elif self._error:
                 self._download_failed[self._download_active] = self._error
             self._download_active = ''
             self._download_progress.clear()

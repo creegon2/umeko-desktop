@@ -424,6 +424,38 @@ export function classifyCommand(command,context={}) {
 }
 
 // Children keep the parent's normal policy and UI, never its chat approval.
+function canonicalDataPath(target) {
+  try { return fs.realpathSync.native(target); }
+  catch (error) {
+    if (!['ENOENT','ENOTDIR'].includes(error.code)) throw error;
+    const parent = path.dirname(target);
+    return parent === target ? target : path.join(canonicalDataPath(parent),path.basename(target));
+  }
+}
+
+// Used before the main agent dispatch and before the shared read-tool fast path.
+export function privateDataBlock(policy, name, input, cwd) {
+  const sandbox = policy.windowsSandbox;
+  if (!sandbox?.enabled || !sandbox.denyRead || !input) return;
+  const denied = {block:true, reason:policy.language === 'zh' ?
+    '问数的内部数据目录不能直接访问。' : "Data Q&A's internal data folder can't be accessed directly."};
+  const base = cwd || policy.cwd || process.cwd();
+  try {
+    const root = canonicalDataPath(path.resolve(sandbox.denyRead)).toLowerCase();
+    const candidates = [input.path,input.file_path,input.directory,input.cwd,input.localPath,input.paths].flat();
+    if (name === APPLY_PATCH) {
+      for (const [raw, target] of preparePatchPermission(input,base).targets)
+        candidates.push(raw,target.absolute,target.canonical);
+    }
+    for (const value of candidates) {
+      if (typeof value !== 'string' || !value) continue;
+      const expanded = value.replace(/^@/,'').replace(/^~(?=[/\\]|$)/,()=>os.homedir());
+      const actual = canonicalDataPath(path.resolve(base, expanded)).toLowerCase();
+      if (actual === root || actual.startsWith(root + path.sep)) return denied;
+    }
+  } catch { return denied; }
+}
+
 export function childPermissionPolicy(policy={mode:'auto'}) {
  const {dangerousAllowed,...normalPolicy}=policy;
  return normalPolicy;
@@ -468,6 +500,8 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const name=String(event.toolName||'').toLowerCase();
        if(Array.isArray(policy.allowedTools) && !policy.allowedTools.includes(event.toolName))
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
+       const denied = privateDataBlock(policy,name,event.input,ctx.cwd);
+       if (denied) return denied;
        if(['read','grep','find','ls'].includes(name))return undefined;
        // Product configuration tools retain their own operation dispatch.
        if(name==='umeko_desktop'||name==='super_agent'||name==='pi'||name==='pi_commands')return undefined;
