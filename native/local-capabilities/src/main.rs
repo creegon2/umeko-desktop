@@ -1,9 +1,10 @@
 mod archive;
+mod data_qa;
 mod download;
 
 use anyhow::{Context, Result, anyhow, bail};
 use archive::{FileInfo, copy_hashed, portable_path};
-use reqwest::{Certificate, Url, blocking::Client, redirect::Policy};
+use reqwest::{Certificate, Url, Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -106,6 +107,8 @@ struct Request {
     progress: bool,
     #[serde(default)]
     anchor: String,
+    #[serde(default)]
+    paths: Vec<PathBuf>,
 }
 
 fn supports_cpu_feature(feature: &str) -> bool {
@@ -500,6 +503,9 @@ impl Store<'_> {
                 if !release_url(&url) {
                     bail!("Invalid catalog download URL");
                 }
+                if asset.capability == "data-qa" {
+                    data_qa::space(parent, data_qa::reserve(source.bytes))?;
+                }
                 download_route = download::fetch(
                     &download_routes(request)?,
                     &url,
@@ -540,6 +546,10 @@ impl Store<'_> {
                 return self.row(asset);
             }
             progress("installing", source.bytes, 0, "");
+            data_qa::checkpoint()?;
+            if source.format == "zip" {
+                data_qa::space(parent, data_qa::expanded(&archive)?)?;
+            }
             archive::extract(
                 &archive,
                 &payload,
@@ -865,7 +875,7 @@ fn download_client(proxy: Option<&str>, certificates: &[Certificate]) -> reqwest
     let mut client = Client::builder()
         .user_agent("Umeko-Local-Capabilities/0.1")
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(45))
+        .read_timeout(Duration::from_secs(45))
         .redirect(Policy::custom(|attempt| {
             if release_url(attempt.url()) && attempt.previous().len() < 8 {
                 attempt.follow()
@@ -960,6 +970,8 @@ fn run(request: Request) -> Result<Value> {
             let rows = store.list(&catalog)?;
             Ok(json!({"root":request.root,"platform":store.platform,"assets":rows}))
         }
+        "table-check" => data_qa::preflight(&request),
+        "import-batch" => data_qa::batch(&store,&catalog,&request),
         "tts-view" => store.tts_view(&catalog, &request.id),
         "image-bf16-view" => Ok(json!({"model": store.bf16_view(&catalog, true)?})),
         "download" | "import" | "migrate" | "verify" | "get" | "remove" => {
@@ -984,7 +996,18 @@ fn main() {
         println!("umeko-local-capabilities {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let result = serde_json::from_reader(io::stdin().lock().take(64 * 1024))
+    let result = if env::args().nth(1).as_deref()==Some("--control") {
+        use std::io::BufRead;
+        let mut line=String::new();
+        let _=io::stdin().lock().take(65536).read_line(&mut line);
+        std::thread::spawn(|| {
+            let mut frame=String::new();
+            if io::stdin().read_line(&mut frame).is_ok() && (frame.trim()=="cancel" || frame.is_empty()) {
+                data_qa::CANCELLED.store(true,std::sync::atomic::Ordering::Release);
+            }
+        });
+        serde_json::from_str(&line)
+    } else {serde_json::from_reader(io::stdin().lock().take(64 * 1024))}
         .context("Invalid local asset request")
         .and_then(run);
     match result {
@@ -1161,6 +1184,7 @@ mod tests {
             ca_file: None,
             progress: false,
             anchor: String::new(),
+            paths: vec![],
         };
         let digest = copy_hashed(&b"valid model"[..], io::sink(), 11)?;
         let source = Source {

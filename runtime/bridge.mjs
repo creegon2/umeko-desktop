@@ -1,4 +1,5 @@
 import { desktopEventWriter } from "./desktop-output.mjs";
+import { dataQaEntry } from "./windows-sandbox-mcp.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
@@ -590,6 +591,15 @@ async function bindSession(session) {
   const originalBeforeToolCall = session.agent.beforeToolCall;
   session.agent.beforeToolCall = async (...args) => {
     if (blockedSessions.has(session)) return {block:true,reason:"This run was stopped"};
+    if (windowsSandbox?.enabled && windowsSandbox.denyRead) {
+      const root = canonicalPath(windowsSandbox.denyRead).toLowerCase();
+      const request = args[0]?.args ?? {};
+      for (const target of [request.path, request.file_path, request.directory]) {
+        if (typeof target !== "string") continue;
+        const actual = canonicalPath(resolve(session.sessionManager.getCwd(), target)).toLowerCase();
+        if (actual === root || actual.startsWith(root + "\\")) return {block:true,reason:"TODO-TEXT:data.private"};
+      }
+    }
     const result = await originalBeforeToolCall?.apply(session.agent,args);
     return blockedSessions.has(session) ? {block:true,reason:"This run was stopped"} : result;
   };
@@ -912,10 +922,12 @@ function coworkMcpFactory(input, tools, owners, onLoad) {
   return scopedMcpFactory(tools, ctx => {
     const ordinary = loadSessionMcpConfig(input, ctx, !onLoad);
     const scoped = privateMcpEntries(input.cowork.mcpDir, ctx.cwd);
+    const data = onLoad && input.cowork.dataQaMcp;
     const presentation = onLoad && input.cowork.presentationMcp;
     const presentationServer = "study-frontend-slides";
     const servers = [
       ...ordinary.servers.filter(entry => tools.some(name => {
+        if (data && mcpNamespace(entry.name) === mcpNamespace("data-qa")) return false;
         if (presentation && entry.name.replace(/_/g, "-") === presentationServer) return false;
         const owner = owners?.[name];
         if (owner?.startsWith("mcp:")) return owner === "mcp:" + entry.name;
@@ -928,6 +940,7 @@ function coworkMcpFactory(input, tools, owners, onLoad) {
           cwd:presentation.workspace, exposure:"direct", timeout:20},
       }] : []),
     ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
+    if (data) servers.push(dataQaEntry(data));
     onLoad?.(servers);
     return { servers, errors: [...ordinary.errors, ...scoped.errors],
       projectTrusted: ordinary.projectTrusted, autoEnableCodemode: false };

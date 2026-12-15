@@ -6,6 +6,7 @@ Only explicit user-created provider URLs are contacted.
 from __future__ import annotations
 
 import hmac
+import secrets
 import http.client
 import ipaddress
 import json
@@ -720,11 +721,58 @@ class GatewayHttpServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+class ConversationGrants:
+    """Private, renewable 15-minute admission leases. Active requests stay cancellable."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.entries = {}
+
+    def issue(self, session, provider, model):
+        if not session or not model or (not provider and model != GROUP_MODEL):
+            raise ValueError("TODO-TEXT:data.model")
+        self.revoke(session)
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            self.entries[session] = (token, provider, model, time.monotonic() + 900, set())
+        return token
+
+    def resolve(self, token):
+        with self.lock:
+            for session, (key, provider, model, end, _) in self.entries.items():
+                if time.monotonic() < end and hmac.compare_digest(key.encode(), token.encode()):
+                    return session, provider, model
+        return None
+
+    def attach(self, session, token, request):
+        with self.lock:
+            row = self.entries.get(session)
+            if not row or row[0] != token or row[3] <= time.monotonic():
+                raise RequestCancelled()
+            row[4].add(request)
+
+    def detach(self, session, request):
+        with self.lock:
+            if session in self.entries:
+                self.entries[session][4].discard(request)
+
+    def revoke(self, session):
+        with self.lock:
+            row = self.entries.pop(session, None)
+        if row:
+            for active in row[4]:
+                active.set()
+
+    def close(self):
+        for session in list(self.entries):
+            self.revoke(session)
+
+
 class LocalServer:
     def __init__(self, gateway, port, token="", private=False, protocols=None, host="127.0.0.1", authenticator=None):
         if host not in ("127.0.0.1", "0.0.0.0") or (private and host != "127.0.0.1"):
             raise ValueError("内核通道仅允许本机访问；代理服务只支持本机或局域网监听")
         self.gateway, self.token, self.private = gateway, token, private
+        self.data_grants = ConversationGrants()
         self.cowork_web_route = None
         self.study_tools_route = None
         self.host, self.authenticator = host, authenticator
@@ -781,12 +829,29 @@ class LocalServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def bind_data_request(self, body):
+                if not self.data_scope:
+                    return
+                _, provider, model = self.data_scope
+                for key in list(body):
+                    if key.startswith('_umeko_'):
+                        del body[key]
+                body["model"] = model
+                if model != GROUP_MODEL:
+                    body["_umeko_provider"] = provider
+
             def authorized(self):
+                self.data_scope = None
                 if owner.closed:
                     self.close_connection = True
                     return False
                 value = self.headers.get("Authorization", "")
                 supplied = value[7:] if value.startswith("Bearer ") else self.headers.get("x-api-key", "")
+                if owner.private and self.command == "POST" and self.path == "/v1/chat/completions" and value.startswith("Bearer "):
+                    self.data_scope = owner.data_grants.resolve(supplied)
+                    if self.data_scope:
+                        self.data_token = supplied
+                        return True
                 if owner.authenticator:
                     return owner.authenticator(supplied)
                 return bool(supplied) and hmac.compare_digest(supplied.encode("utf-8"), owner.token.encode("utf-8"))
@@ -825,6 +890,7 @@ class LocalServer:
                     finally:
                         # Only bound reading the local request body; active streams follow the provider's idle timeout.
                         self.connection.settimeout(None)
+                    self.bind_data_request(body)
                     if scoped_request:
                         return self.respond(200, scoped_route[self.path](body))
                     if self.path == '/umeko/generate' and owner.private:
@@ -984,6 +1050,8 @@ class LocalServer:
                 watcher = threading.Thread(target=disconnected, daemon=True)
                 watcher.start()
                 try:
+                    if self.data_scope:
+                        owner.data_grants.attach(self.data_scope[0], self.data_token, cancelled)
                     with request_scope(cancelled):
                         try:
                             result = function()
@@ -993,6 +1061,8 @@ class LocalServer:
                         check_cancelled(cancelled)
                         return result
                 finally:
+                    if self.data_scope:
+                        owner.data_grants.detach(self.data_scope[0], cancelled)
                     finished.set()
                     watcher.join(timeout=1)
                     cancelled.close()
@@ -1065,6 +1135,7 @@ class LocalServer:
 
     def close(self):
         self.closed = True
+        self.data_grants.close()
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=2)

@@ -465,6 +465,8 @@ class PiSessionPool(QObject):
 
     def _finish_record(self, record, process, message=""):
         if record.process is process:
+            from .data_qa import release
+            release(record)
             self._cancel_catalogs(record)
             record.process, record.buffer = None, b""
             if not self.closing:
@@ -476,6 +478,8 @@ class PiSessionPool(QObject):
 
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
+        from .data_qa import release
+        release(record)
         process = record.process
         record.crashed = False
         record.ready, record.stale = False, False

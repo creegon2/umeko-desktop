@@ -1,5 +1,11 @@
 .pragma library
 var strings = {
+  "TODO-TEXT:data.progress %1": "TODO-TEXT:data.progress %1",
+  "TODO-TEXT:assets.name": "TODO-TEXT:assets.name",
+  "TODO-TEXT:assets.import": "TODO-TEXT:assets.import",
+  "TODO-TEXT:assets.cancel": "TODO-TEXT:assets.cancel",
+  "TODO-TEXT:assets.guide": "TODO-TEXT:assets.guide",
+
   "全局智能体拥有独立、持久的上下文。可与普通会话或其他全局智能体直接通信，跟踪进度与结果。": "Super Agents keep their own conversations and exchange messages, progress and results with other agents and chats.",
   "全局智能体拥有独立的对话和上下文，可以与普通会话或其他全局智能体直接通信。": "Super Agents have independent conversations and can message other agents and ordinary sessions directly.",
   "会话消息按到达顺序排队。可删除待处理的消息或移到队首，优先处理不会打断当前任务。": "Messages are queued in order. Remove or prioritize pending messages without interrupting the current task.",

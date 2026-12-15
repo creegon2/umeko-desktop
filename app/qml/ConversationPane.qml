@@ -18,6 +18,21 @@ Item {
     required property var requestInspector
     property bool current: false
     property bool blocked: false
+    Text {
+        z: 20
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        color: Theme.muted
+        readonly property var transfer: backend.localCapabilities?.downloads
+        visible: pane.current && backend.cowork?.dataQuestionActive && transfer?.active === "data-qa"
+        text: {
+            if (!visible) return ""
+            const members = Object.values(transfer.progress || {})
+            const total = members.reduce((n,x) => n + Number(x.total || 0), 0)
+            const done = members.reduce((n,x) => n + Number(x.bytes || 0), 0)
+            return I18n.t("TODO-TEXT:data.progress %1").replace("%1", total ? Math.floor(100*done/total) : 0)
+        }
+    }
     property bool initialized: false
     property bool layoutDirty: false
     property bool released: false

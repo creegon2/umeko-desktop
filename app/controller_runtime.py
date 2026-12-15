@@ -509,6 +509,10 @@ class PiControllerMixin:
         else:
             model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
+        data = getattr(self._cowork, 'data_qa', None)
+        if data and data.active(record):
+            if not data.guard(record, attachments, provider, model, text):
+                return False
         if images and not vision_enabled and not self._can_analyze_attachments(model, provider):
             images = []
             vision = self._auxiliary_vision()
@@ -1225,6 +1229,11 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        from .data_qa import release
+        release(record)
+        data = getattr(getattr(self, '_cowork', None), 'data_qa', None)
+        if data:
+            data.waiting.pop(record.key, None)
         if record.phase == "running" and not record.cancelled:
             record.cancelled = True
             record.preparing_tools = []

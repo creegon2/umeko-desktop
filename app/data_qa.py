@@ -1,0 +1,126 @@
+"""Host bindings for the Windows data card and its per-conversation MCP lease."""
+import re
+import sys
+import sysconfig
+from pathlib import Path
+from uuid import uuid4
+
+from PySide6.QtCore import QTimer
+
+from .model_groups import GROUP_MODEL, GROUP_PROVIDER
+
+SUPPORTED = sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'
+ASSETS = ('data-qa-engine', 'data-qa-bge-base-zh')
+TOOLS = tuple('mcp__data_qa__' + name for name in ('add_data_file', 'data_status', 'list_data', 'ask'))
+PROMPT = """Use the built-in data_qa tools for table questions. Submit every attached table by absolute path
+to add_data_file. An acknowledgement is not readiness. Wait for data_status to report readiness before ask.
+For existing sources consult list_data. Resolve ambiguous source choices with the user. Never invent results.
+Include the exact SQL and deliver the full returned CSV with submit_to_chatbox. Use Office skills for charts
+and workbook deliverables. Never open the private engine state or print its settings."""
+
+
+def release(record):
+    lease = getattr(record, 'data_lease', None)
+    if lease:
+        server, session, _ = lease
+        server.data_grants.revoke(session)
+        record.data_lease = None
+        record.stale = bool(record.process)
+
+
+class DataQA:
+    def __init__(self, cowork):
+        self.cowork = cowork
+        self.b = cowork.b
+        self.manager = self.b.localCapabilities
+        self.waiting = {}
+        if SUPPORTED:
+            self.manager.operationFinished.connect(self.finished)
+
+    def active(self, record):
+        return SUPPORTED and self.cowork.profiles.get(record.cowork, {}).get('typeId') == 'data'
+
+    def installed(self):
+        return all(self.manager.paths(asset) for asset in ASSETS)
+
+    def paths(self, record):
+        meta = self.b.store.data['sessionMeta'].setdefault(record.id or 'pending-' + record.key, {})
+        key = meta.get('dataQaId')
+        if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{32}', key):
+            key = meta['dataQaId'] = uuid4().hex
+            self.b.store.save()
+        home = self.cowork.root / 'data-private' / key
+        work = Path(record.workspace or self.b.store.default_workspace).resolve()
+        if any(home.resolve().is_relative_to(Path(p).resolve()) for p in
+               [work, *(r.workspace for r in self.b._pool.records.values() if r.workspace)]):
+            raise ValueError('TODO-TEXT:data.workspace')
+        return key, home, work / 'exports' / key
+
+    def guard(self, record, files, provider, model, intent=None):
+        try:
+            if self.b.store.data['agent'].get('safeMode'):
+                raise ValueError('TODO-TEXT:data.safe')
+            if not model or not provider or (provider == GROUP_PROVIDER and
+                    (model != GROUP_MODEL or not self.b.gateway.model_group_descriptor())):
+                raise ValueError('TODO-TEXT:data.model')
+            if provider != GROUP_PROVIDER:
+                try:
+                    self.b.gateway.resolve(model, provider)
+                except ValueError:
+                    raise ValueError('TODO-TEXT:data.model') from None
+            _, home, _ = self.paths(record)
+            self.manager._request(self.manager._root, 'table-check', path=str(home),
+                                  paths=[item['path'] for item in files])
+            if not self.installed():
+                if intent is not None:
+                    self.waiting[record.key] = (record, intent, tuple(item['path'] for item in files))
+                self.manager.perform('download', 'data-qa')
+                return False
+            if intent is not None:
+                self.waiting.pop(record.key, None)
+                lease = getattr(record, 'data_lease', None)
+                if lease and (not lease[0].data_grants.resolve(lease[2]) or
+                              (provider, model) != (record.provider, record.model)):
+                    release(record)
+                if record.process and not getattr(record, 'data_lease', None):
+                    record.stale = True
+                record.data_requested = True
+            return True
+        except (ValueError, RuntimeError, OSError) as error:
+            self.b.toast.emit(str(error))
+            return False
+
+    def dropped(self, record):
+        if not self.active(record) or not record.attachments:
+            return
+        selected = self.b.store.data
+        pair = (GROUP_PROVIDER, GROUP_MODEL) if self.b.modelGroupSelected else (
+            selected.get('selectedProvider'), selected.get('selectedModel'))
+        self.guard(record, record.attachments, *pair)
+
+    def finished(self, _name, result):
+        if not self.waiting or not self.installed() or not result.get('ok'):
+            return
+        waiting, self.waiting = self.waiting, {}
+        for record, text, files in waiting.values():
+            def resume(r=record, draft=text, paths=files):
+                if (not self.b._closing and r is self.b._view and self.active(r) and not r.busy
+                        and r.draft.strip() == draft and tuple(i['path'] for i in r.attachments) == paths):
+                    self.b.send(draft)
+            QTimer.singleShot(0, resume)
+
+    def descriptor(self, record):
+        if not getattr(record, 'data_requested', False) or not self.installed():
+            return None
+        key, home, exports = self.paths(record)
+        engine, weights = (self.manager.paths(a) for a in ASSETS)
+        folder = Path(sys._MEIPASS) if hasattr(sys, '_MEIPASS') else self.b.root / 'build'
+        launcher = folder / 'local-capabilities' / 'umeko-data-launcher.exe'
+        server = self.b.private_server
+        token = server.data_grants.issue(key, record.provider, record.model)
+        record.data_lease = (server, key, token)
+        return {'launcher': str(launcher), 'engine': engine['engine'], 'workspace': str(exports.parent.parent),
+                'env': {'RUBIK_HOME': str(home), 'RUBIK_EXPORT_DIR': str(exports),
+                        'RUBIK_WEIGHTS': weights['weights'], 'RUBIK_EMBED_MODEL': 'bge-base-zh-v1.5',
+                        'RUBIK_CHAT_URL': f'http://127.0.0.1:{server.port}/v1',
+                        'RUBIK_CHAT_KEY': token, 'RUBIK_CHAT_MODEL': record.model}}

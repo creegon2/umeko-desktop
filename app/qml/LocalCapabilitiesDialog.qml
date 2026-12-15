@@ -6,6 +6,12 @@ import QtQuick.Layouts
 PidPopup {
     id: root
     objectName: "localCapabilitiesDialog"
+    FileDialog {
+        id: dataFiles
+        fileMode: FileDialog.OpenFiles
+        nameFilters: ["*.zip"]
+        onAccepted: root.manager.importDataFiles(selectedFiles)
+    }
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(820, parent.width - 32)
@@ -14,6 +20,7 @@ PidPopup {
     readonly property var manager: backend.localCapabilities
     property string packageId: ""
     readonly property var packageNames: ({
+        "data-qa": I18n.t("TODO-TEXT:assets.name"),
         "quick-ocr": I18n.t("快速 OCR"),
         "complex-ocr": I18n.t("复杂 OCR"),
         "pdf-translate": I18n.t("PDF 翻译"),
@@ -36,6 +43,9 @@ PidPopup {
             const components = asset.optional ? group.extras : group.required
             components.push(asset)
         }
+        const data = groups.get("data-qa")
+        if (data && (data.required.length !== 2 || data.required.some(item => item.state === "unsupported")))
+            groups.delete("data-qa")
         return Array.from(groups.values())
     }
     readonly property var currentPackage: packages.find(group => group.id === packageId)
@@ -617,6 +627,16 @@ PidPopup {
                 font.pixelSize: Theme.font(12)
             }
             ActionButton {
+                visible: root.packageId === "data-qa"
+                text: I18n.t("TODO-TEXT:assets.import")
+                onClicked: dataFiles.open()
+            }
+            ActionButton {
+                visible: root.packageId === "data-qa" && root.belongsTo(root.currentPackage, root.manager.downloads.active)
+                text: I18n.t("TODO-TEXT:assets.cancel")
+                onClicked: root.manager.cancelDataDownload()
+            }
+            ActionButton {
                 objectName: "downloadLocalCapabilityPackage"
                 text: I18n.t(root.currentPackage?.required.some(asset => asset.partialBytes > 0) ? "继续下载" : "下载必需组件")
                 visible: !!root.currentPackage
@@ -659,6 +679,22 @@ PidPopup {
             Layout.fillHeight: true
             clip: true
             spacing: 8
+            header: Column {
+                visible: root.packageId === "data-qa" && !!root.currentPackage
+                height: visible ? implicitHeight : 0
+                Text {
+                    color: Theme.muted
+                    text: I18n.t("TODO-TEXT:assets.guide")
+                }
+                Repeater {
+                    model: root.packageId === "data-qa" ? root.currentPackage?.required || [] : []
+                    Text {
+                        required property var modelData
+                        color: Theme.muted
+                        text: modelData.source?.filename || ""
+                    }
+                }
+            }
             model: root.packageId ? root.components : root.packages
             delegate: root.packageId ? componentRow : packageRow
             ScrollBar.vertical: ScrollBar { }

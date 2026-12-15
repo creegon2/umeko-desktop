@@ -1,15 +1,17 @@
+#[cfg(test)]
+use std::thread;
 use anyhow::{Context, Result, bail};
 use reqwest::{
     StatusCode, Url,
-    blocking::Client,
+    Client,
     header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, RANGE},
 };
 use std::{
     error::Error,
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::Path,
-    thread,
+
     time::{Duration, Instant},
 };
 
@@ -40,19 +42,20 @@ pub fn fetch(
     if partial_bytes(path, total)? == total {
         return Ok(None);
     }
+    let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut failures = Vec::new();
     for (index, route) in routes.iter().enumerate() {
         let alternate = index + 1 < routes.len();
         let failure = match &route.client {
             Ok(client) => {
-                match fetch_on_route(client, url, path, total, alternate, |state, bytes, rate| {
+                match runtime.block_on(fetch_on_route(client, url, path, total, alternate, |state, bytes, rate| {
                     let state = if state == "connecting" && index > 0 {
                         "switching-route"
                     } else {
                         state
                     };
                     progress(state, bytes, rate, route.id)
-                })? {
+                }))? {
                     None => return Ok(Some(route.id)),
                     Some(reason) => reason,
                 }
@@ -68,7 +71,19 @@ pub fn fetch(
     bail!("无法下载资产，请稍后重试（{reason}）");
 }
 
-fn fetch_on_route(
+// Keep the same future alive across short wakeups. Dropping a timed-out
+// blocking Read would lose a usable stream on slow links.
+async fn interruptible<F:std::future::Future>(future:F) -> Result<F::Output> {
+    let mut pending = std::pin::pin!(future);
+    loop {
+        crate::data_qa::checkpoint()?;
+        if let Ok(value)=tokio::time::timeout(Duration::from_secs(1),&mut pending).await {
+            return Ok(value)
+        }
+    }
+}
+
+async fn fetch_on_route(
     client: &Client,
     url: &Url,
     path: &Path,
@@ -78,7 +93,7 @@ fn fetch_on_route(
 ) -> Result<Option<String>> {
     let mut resume = true;
     let mut failure = "网络连接中断".into();
-    for attempt in 0..3 {
+    for attempt in 0..6 {
         let cached = partial_bytes(path, total)?;
         if cached == total {
             return Ok(None);
@@ -94,13 +109,13 @@ fn fetch_on_route(
             0,
         );
         if attempt > 0 {
-            thread::sleep(Duration::from_millis(350 * attempt));
+            interruptible(tokio::time::sleep(Duration::from_secs(1 << (attempt-1)))).await?;
         }
         let mut request = client.get(url.clone()).header(ACCEPT_ENCODING, "identity");
         if offset > 0 {
             request = request.header(RANGE, format!("bytes={offset}-"));
         }
-        let mut response = match request.send() {
+        let mut response = match interruptible(request.send()).await? {
             Ok(response) => response,
             Err(error) if error.is_redirect() => bail!("下载重定向地址不受信任或次数过多"),
             // reqwest does not expose CONNECT's status. Its tunnel error records
@@ -195,12 +210,14 @@ fn fetch_on_route(
         let mut last_bytes = offset;
         let mut last_update = Instant::now();
         progress("downloading", received, 0);
-        let mut buffer = vec![0; 128 * 1024];
         loop {
-            let size = match response.read(&mut buffer) {
-                Ok(size) if size > 0 => size,
-                _ => break,
+            let buffer=match interruptible(response.chunk()).await {
+                Err(cancelled)=>{file.sync_data()?;return Err(cancelled)}
+                Ok(Ok(Some(chunk)))=>chunk,
+                Ok(Ok(None))=>{failure="EOF".into();break},
+                Ok(Err(e))=>{failure=e.without_url().to_string();break}
             };
+            let size=buffer.len();
             if received + size as u64 > total {
                 drop(file);
                 fs::remove_file(path)?;
@@ -222,7 +239,7 @@ fn fetch_on_route(
             file.sync_all().context("无法保存资产下载文件")?;
             return Ok(None);
         }
-        failure = "网络连接中断".into();
+        file.sync_data()?;
     }
     Ok(Some(failure))
 }

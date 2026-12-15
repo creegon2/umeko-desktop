@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryFile
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
+from time import monotonic
 from time import time_ns
 from uuid import uuid4
 
@@ -63,9 +64,11 @@ def _read_result(executable, request, timeout):
         return response, process.returncode
 
 
-def _read_download(executable, request, timeout, progress):
+def _read_download(executable, request, timeout, progress, cancel=None):
+    activity = Event()
+    control = ["--control"] if cancel is not None else []
     response = {}
-    with subprocess.Popen([str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([str(executable), *control], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process:
         assign_subprocess(process)
@@ -78,6 +81,7 @@ def _read_download(executable, request, timeout, progress):
                     continue
                 if isinstance(message, dict):
                     if 'progress' in message:
+                        activity.set()
                         progress(message['progress'])
                     elif 'ok' in message:
                         response.update(message)
@@ -87,12 +91,26 @@ def _read_download(executable, request, timeout, progress):
         reader.start()
         try:
             try:
-                with process.stdin:
-                    process.stdin.write(json.dumps({**request, 'progress': True}))
+                process.stdin.write(json.dumps({**request, 'progress': True}) + '\n')
+                process.stdin.flush()
+                if cancel is None:
+                    process.stdin.close()
             except BrokenPipeError:
                 # A child that exits during startup can close stdin before it reads the request.
                 pass
-            process.wait(timeout=timeout)
+            deadline = monotonic() + timeout
+            while process.poll() is None:
+                if activity.is_set():
+                    activity.clear()
+                    deadline = monotonic() + timeout
+                if cancel is not None and cancel.is_set() and not process.stdin.closed:
+                    with suppress(BrokenPipeError):
+                        process.stdin.write('cancel\n')
+                        process.stdin.close()
+                if monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(executable, timeout)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.1)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -101,7 +119,7 @@ def _read_download(executable, request, timeout, progress):
     return response, process.returncode
 
 
-def request_assets(resources, root, operation, *, binary=None, timeout=None, on_progress=None, **arguments):
+def request_assets(resources, root, operation, *, binary=None, timeout=None, on_progress=None, cancel=None, **arguments):
     from . import native_diagnostics
     executable = 'umeko-local-capabilities.exe' if os.name == 'nt' else 'umeko-local-capabilities'
     if binary is None:
@@ -120,12 +138,12 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         raise ValueError('本地能力组件未构建 / The native local capabilities component has not been built')
     request = {'operation': operation, 'root': str(root), 'resources': str(resources), **arguments}
     if timeout is None:
-        timeout = 15 if operation in QUICK_OPERATIONS else 3660
+        timeout = 15 if operation in QUICK_OPERATIONS else 120 if on_progress else 3660
     try:
         if on_progress is None:
             response, returncode = _read_result(binary, request, timeout)
         else:
-            response, returncode = _read_download(binary, request, timeout, on_progress)
+            response, returncode = _read_download(binary, request, timeout, on_progress, cancel)
     except subprocess.TimeoutExpired:
         native_diagnostics.record_fallback(
             'local-capabilities',
@@ -219,6 +237,8 @@ class LocalCapabilities(QObject):
         self._startup_speech_timer.timeout.connect(self._advance_startup_speech)
         self._download_active = ''
         self._download_queue = {}
+        self._import_files = {}
+        self._cancel_transfer = None
         self._download_progress = {}
         self._download_failed = {}
         self._migration = {}
@@ -444,6 +464,9 @@ class LocalCapabilities(QObject):
                 report({row['id']: {'state': 'queued', 'total': row['source']['bytes'],
                                     'bytes': row.get('partialBytes', 0)}
                         for row in rows if row['state'] not in READY})
+                if selector == 'data-qa':
+                    report({row['id']: {'state':'done','bytes':row['source']['bytes'],'total':row['source']['bytes']}
+                            for row in rows if row['state'] in READY})
             prepared = []
             preferred_routes = {}
             for row in rows:
@@ -452,6 +475,8 @@ class LocalCapabilities(QObject):
                     continue
                 identifier = row['id']
                 options = dict(connection)
+                if report and row['capability'] == 'data-qa':
+                    options['cancel'] = self._cancel_transfer
                 proxy = ''
                 if route is None:
                     proxy = system_proxy(row['source']['url'])
@@ -481,6 +506,7 @@ class LocalCapabilities(QObject):
         self._pending = (token, selector, operation)
         self._pending_automatic = automatic
         if download:
+            self._cancel_transfer = Event()
             self._download_active = selector
             self._download_failed.pop(selector, None)
             self.downloadsChanged.emit()
@@ -634,13 +660,24 @@ class LocalCapabilities(QObject):
                 return {'asset': self._request(root, 'migrate', id=identifier, path=str(path), anchor=anchor)}
 
             return self._start(identifier, migrate, operation=operation)
+        if operation == 'import' and identifier == 'data-qa':
+            files = self._import_files.pop(identifier)
+            return self._start(identifier, lambda root: self._request(root, 'import-batch', paths=files),
+                               operation=operation)
         if operation not in ('download', 'import', 'verify', 'remove'):
             raise ValueError('Unknown asset operation')
         if operation == 'download':
+            route = None
+            if identifier == 'data-qa' or self._rows.get(identifier, {}).get('capability') == 'data-qa':
+                network = self.b.cowork.webNetwork
+                route = lambda url: network.route({'scope': network.scope, 'url': url})
             return self._start(identifier, lambda root, report: self.prepare(
-                identifier, root, publish=False, report=report), operation=operation)
+                identifier, root, route=route, publish=False, report=report), operation=operation)
         if operation == 'remove':
             row = self._rows.get(identifier, {})
+            if row.get('capability') == 'data-qa' and any(getattr(r,'data_lease',None)
+                    for r in self.b._pool.records.values()):
+                raise ValueError('TODO-TEXT:assets.busy')
             if not row.get('removable') or row['capability'] == 'provider-package':
                 raise ValueError('只能删除此资产库安装的组件')
             spec = PROVIDERS.get(row['capability'])
@@ -659,7 +696,7 @@ class LocalCapabilities(QObject):
                 pause=(account,) if account else ())
         arguments = {'id': identifier}
         if operation == 'import':
-            local = local_path(path)
+            local = local_path(path or self._import_files.pop(identifier, ''))
             if not local.is_file():
                 raise ValueError('请选择要加载的资产文件 / Select a local asset file')
             arguments['path'] = str(local)
@@ -711,6 +748,12 @@ class LocalCapabilities(QObject):
         try:
             if operation in REMOVALS and self.busy and not self._download_active:
                 raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
+            if self.busy and operation == 'import':
+                if identifier != 'data-qa':
+                    self._import_files[identifier] = QUrl(url).toLocalFile()
+                self._download_queue[identifier] = operation
+                self.downloadsChanged.emit()
+                return
             if self.busy and operation in (*DOWNLOAD_OPERATIONS, *REMOVALS):
                 if identifier != self._download_active and identifier not in self._download_queue:
                     self._download_queue[identifier] = operation
@@ -721,6 +764,16 @@ class LocalCapabilities(QObject):
         except (ValueError, OSError, RuntimeError) as exc:
             self._error = str(exc)
             self.changed.emit()
+
+    @Slot('QVariantList')
+    def importDataFiles(self, urls):
+        self._import_files['data-qa'] = [QUrl(url).toLocalFile() for url in urls]
+        self.perform('import', 'data-qa')
+
+    @Slot()
+    def cancelDataDownload(self):
+        if self._download_active in ('data-qa', 'data-qa-engine', 'data-qa-bge-base-zh') and self._cancel_transfer:
+            self._cancel_transfer.set()
 
     def _save_root(self, snapshot, target):
         if snapshot['root'] != str(target) or not snapshot['platform'] or not snapshot['assets']:
@@ -952,6 +1005,8 @@ class LocalCapabilities(QObject):
         self._pending_automatic = False
         value = result['value']
         self._error = value.get('message', '') if result['ok'] else str(value)
+        if result['ok'] and value.get('missing'):
+            self._error = 'TODO-TEXT:assets.missing %1'.replace('%1', ', '.join(value['missing']))
         if self._error and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating', 'cleaning'):
             self._migration_progress('failed', 0)
         _diagnostic(f'completion_finished token={name} ok={result["ok"]}')

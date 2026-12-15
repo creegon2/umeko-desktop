@@ -74,6 +74,7 @@ struct Extraction<'a> {
 
 impl Extraction<'_> {
     fn entry(&mut self, name: &str, size: u64, input: impl Read) -> Result<()> {
+        crate::data_qa::checkpoint()?;
         let name = if self.prefix.is_empty() {
             name
         } else if let Some(relative) = name

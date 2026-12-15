@@ -1,6 +1,15 @@
 import { StdioTransport } from '@earendil-works/pi-mcp';
 import { isMcpTool, McpConnectionPool } from './mcp-connection-pool.mjs';
 
+// Object identity belongs to this host instance. Config files cannot opt in.
+const trustedDataConfigs = new WeakSet();
+export function dataQaEntry(descriptor) {
+  const config = {command:descriptor.launcher, args:[descriptor.engine], cwd:descriptor.workspace,
+    env:descriptor.env, exposure:"direct", timeout:300};
+  trustedDataConfigs.add(config);
+  return {name:"data-qa", source:descriptor.launcher, scope:"extension", config};
+}
+
 // Keep Pi's MCP client lifecycle, including its initialize/discovery handshake
 // and its prohibition on retrying tool calls which may already have run.
 export function createWindowsSandboxMcp({ createExtension, createTransport, prepareTransport, loadConfig,
@@ -14,7 +23,7 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
   let reconnecting = Promise.resolve();
 
   function deferredTransport(server, work, auth) {
-    if (platform !== 'win32' || 'url' in server.config) return createTransport(server, work, auth);
+    if (platform !== 'win32' || 'url' in server.config || trustedDataConfigs.has(server.config)) return createTransport(server, work, auth);
     const listeners = { Message: new Set(), Error: new Set(), Close: new Set() };
     const shutdown = new AbortController();
     let inner, opening, closing, closed = false;

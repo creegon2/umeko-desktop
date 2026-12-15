@@ -1683,6 +1683,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (ValueError, OSError):
             self.toast.emit("无法读取附件")
         self.attachmentsChanged.emit()
+        if accepted and getattr(self._cowork, "data_qa", None):
+            self._cowork.data_qa.dropped(self._view)
         return accepted
 
     def _file_attachment(self, url, *, encode_image=True, include_web=False):
@@ -3077,6 +3079,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record.pending_reasoning_effort = None
         else:
             if (model, provider) != (record.model, record.provider):
+                from .data_qa import release
+                release(record)
                 record.context_usage = {}
             record.model, record.provider = model, provider
             record.pending_selection = None
@@ -3103,6 +3107,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if record.pending_selection is None and record.pending_reasoning_effort is None:
             return
         if record.pending_selection is not None:
+            from .data_qa import release
+            release(record)
             record.provider, record.model = record.pending_selection
             record.pending_selection = None
             record.context_usage = {}
