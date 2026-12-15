@@ -141,6 +141,10 @@ def request_assets(resources, root, operation, *, binary=None, timeout=None, on_
         on_progress = lambda _update: None
     if timeout is None:
         timeout = 15 if operation in QUICK_OPERATIONS else 120 if on_progress else 3660
+        if on_progress and cancel is not None:
+            # Lab-only short deadline for the first-use slow-link acceptance case.
+            if os.environ.get('UMEKO_TEST_DATA_QA_IDLE_SECONDS') == '30':
+                timeout = 30
     try:
         if on_progress is None:
             response, returncode = _read_result(binary, request, timeout)
