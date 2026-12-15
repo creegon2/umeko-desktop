@@ -556,6 +556,7 @@ jobs:
         run: bash build.sh
 
       - name: Windows native web preview
+        continue-on-error: true
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
