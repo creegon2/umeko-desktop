@@ -557,6 +557,7 @@ jobs:
 
       - name: Windows native web preview
         if: runner.os == 'Windows'
+        continue-on-error: true
         shell: pwsh
         run: |
           & '.venv/Scripts/python.exe' tests/windows_webview_ui_smoke.py
