@@ -90,7 +90,8 @@ class DataQA(unittest.TestCase):
 
     def test_draft_and_homes(self):
         with tempfile.TemporaryDirectory() as td:
-            root=Path(td)
+            root=Path(td).resolve()
+            (root/'workspace').mkdir()
             manager=Mock()
             manager.paths.return_value={}
             store=NS(data={'agent':{},'sessionMeta':{}},default_workspace=root/'workspace',save=Mock())
@@ -118,7 +119,8 @@ class DataQA(unittest.TestCase):
             self.assertEqual(env['RUBIK_EMBED_MODEL'],'bge-base-zh-v1.5')
             self.assertTrue(env['RUBIK_CHAT_URL'].endswith('/v1'))
             self.assertFalse(Path(env['RUBIK_HOME']).is_relative_to(store.default_workspace))
-            self.assertTrue(Path(env['RUBIK_EXPORT_DIR']).is_relative_to(store.default_workspace))
+            self.assertTrue(Path(env['RUBIK_EXPORT_DIR']).parent.parent.samefile(store.default_workspace))
+            self.assertEqual(Path(env['RUBIK_EXPORT_DIR']).name, Path(env['RUBIK_HOME']).name)
             self.assertEqual(role.paths(r)[1],Path(env['RUBIK_HOME']))
             data_qa.release(r)
             self.assertIsNone(server.data_grants.resolve(env['RUBIK_CHAT_KEY']))
