@@ -22,6 +22,8 @@ CORPUS = (
     "```\nsrc/in_fence.py\n```\nsrc/after.py (src/paren.py) [src/bracket.py]",
     " ".join(f"src/f{i}.py" for i in range(20)),
     "x" * 2001 + " src/a.py\nsrc/b.py",
+    "1. 说明文档：C:\\示例 项目\\说明.md\n2. C:\\Program Files (x86)\\Umeko\\umeko.exe 已安装\n3. C:\\x\\会议 纪要.md",
+    "见 main.py:12 和 file:///C:/a/%E7%A4%BA%E4%BE%8B%20b/x.md；10:30、1.2:3、example.com:443 是文字",
 ) + REMOTE
 
 
@@ -38,6 +40,18 @@ class PathRuleTests(unittest.TestCase):
             ("src/app.py:12", "src/app.py", 12, 0),
             ("C:\\工作\\报告.md:3:7", "C:\\工作\\报告.md", 3, 7),
             ("./docs/说明.txt", "./docs/说明.txt", 0, 0)])
+
+    def test_folder_names_with_spaces_and_single_files_with_a_line(self):
+        text = ("说明文档：C:\\示例 项目\\说明.md\n程序：C:\\Program Files (x86)\\Umeko\\umeko.exe 已安装\n"
+                "C:\\a\\b.md 和 src\\c.py\nC:\\x\\会议 纪要.md\n见 main.py:12，file:///C:/a/%E7%A4%BA%E4%BE%8B%20b/x.md\n"
+                "10:30、1.2:3、example.com:443、main.py")
+        self.assertEqual([(text[s:e], target) for s, e, target in python_scan_paths(text)], [
+            ("C:\\示例 项目\\说明.md", ("C:\\示例 项目\\说明.md", 0, 0)),
+            ("C:\\Program Files (x86)\\Umeko\\umeko.exe", ("C:\\Program Files (x86)\\Umeko\\umeko.exe", 0, 0)),
+            ("C:\\a\\b.md", ("C:\\a\\b.md", 0, 0)),
+            ("src\\c.py", ("src\\c.py", 0, 0)),
+            ("main.py:12", ("main.py", 12, 0)),
+            ("file:///C:/a/%E7%A4%BA%E4%BE%8B%20b/x.md", ("C:/a/示例 b/x.md", 0, 0))])
 
     def test_unc_and_device_paths_are_rejected_in_every_form(self):
         for raw in REMOTE:

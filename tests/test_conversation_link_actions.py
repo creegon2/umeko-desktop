@@ -329,7 +329,9 @@ ApplicationWindow {
             anchors = h.anchors(editor)
             self.assertEqual([(row["text"], row["info"]["kind"], row["info"]["target"], row["info"]["line"]) for row in anchors], [
                 ("app/qml/Main.qml#L946", "file", "app/qml/Main.qml", 946),
+                ("C:\\示例 项目\\报告.pdf", "file", "C:\\示例 项目\\报告.pdf", 0),
                 ("C:\\work\\report.pdf:3", "file", "C:\\work\\report.pdf", 3)])
+            anchors = [anchors[0], anchors[2]]
             selection = h.find("chatSelection")
 
             def route(row, button):
