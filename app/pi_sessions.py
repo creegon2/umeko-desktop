@@ -507,6 +507,7 @@ class PiSessionPool(QObject):
         # A running side question keeps its process; it is cancelled only by
         # clearing the side history or deleting the session.
         return (record.busy or record.subagents_active or record.background_jobs_active
+                or bool(getattr(record, 'data_learning', None))
                 or bool(record.approval) or record.async_compaction_running
                 or (side and record.side_running))
 

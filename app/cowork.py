@@ -742,6 +742,8 @@ class Cowork(QObject):
         return self._revisions.get(self.profiles.get(identifier, {}).get('typeId'), 0)
 
     def view_changed(self, previous):
+        if getattr(self.b._view, 'data_blocked', None):
+            self.data_qa.resume_blocked(self.b._view)
         was_active = bool(previous.cowork) or previous is self._empty_view
         if self.active and not was_active:
             self._standard_view = previous

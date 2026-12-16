@@ -525,8 +525,14 @@ class PiControllerMixin:
             {"type": "image", "data": item["data"], "mimeType": item["mime"]}
             for item in attachments if item["kind"] == "image"
         ]
-        self._repair_model_group_selection(record)
-        if terminal_record is not None:
+        if record.phase != "running":
+            self._repair_model_group_selection(record)
+        if record.phase == "running" and terminal_record is None:
+            provider, model = record.provider, record.model
+            vision_enabled = bool(images and (
+                "image" in (self.gateway.model_group_descriptor() or {}).get("input", ())
+                if provider == GROUP_PROVIDER else self.gateway.supports_vision(model, provider)))
+        elif terminal_record is not None:
             provider, model = record.pending_selection or (record.provider, record.model)
             vision_enabled = False
         elif record.provider == GROUP_PROVIDER:
@@ -688,6 +694,10 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'data_learning':
+            from .data_qa import learning_status
+            learning_status(record, event)
+            return
         if kind == "tool_args_preparing":
             preparing = event.get('tools', [])
             if record.phase != "running" or record.cancelled:
@@ -718,6 +728,8 @@ class PiControllerMixin:
             record.background_job_reporting = event.get("reporting") is True
             if visible and changed:
                 self.backgroundJobsChanged.emit()
+            if getattr(record, 'data_blocked', None):
+                self._cowork.data_qa.resume_blocked(record)
             if was_active and not record.background_jobs_active and record.process and not self._pool.protected(record):
                 archived = self.store.data["sessionMeta"].get(record.id, {}).get("archived")
                 if archived and not visible:
@@ -789,6 +801,8 @@ class PiControllerMixin:
         if kind in ("subagents", "subagent_context", "subagent_event", "subagent_command", "subagent_queue", "subagent_queue_edited", "subagent_queue_returned"):
             was_active = record.subagents_active
             self._subagents.handle(record, event)
+            if getattr(record, 'data_blocked', None):
+                self._cowork.data_qa.resume_blocked(record)
             if record.provider == GROUP_PROVIDER and was_active != record.subagents_active:
                 self._provider_plugins.packageActivityChanged.emit()
             archived = self.store.data['sessionMeta'].get(record.id, {}).get('archived')
@@ -1241,6 +1255,8 @@ class PiControllerMixin:
                             self._restore_queued(record, [text])
                     QTimer.singleShot(0, send_after_stop)
             self._apply_pending_selection(record)
+            if getattr(record, 'data_blocked', None):
+                self._cowork.data_qa.resume_blocked(record)
             if kind == "done":
                 self._subagents.process_ready(record)
                 self._side_chat.process_ready(record)
@@ -1299,9 +1315,9 @@ class PiControllerMixin:
         record.data_download_grant = None
         if getattr(record, 'data_starting', False):
             self._cowork.data_qa.reset(record)
-        lease = getattr(record, 'data_lease', None)
-        if lease:
-            lease[0].data_grants.cancel(lease[1])
+        # Pi aborts the active MCP call. Accepted imports use the same gateway
+        # grant independently of the foreground question.
+        record.data_blocked = None
         data = getattr(getattr(self, '_cowork', None), 'data_qa', None)
         if data:
             data.waiting.pop(record.key, None)

@@ -383,12 +383,34 @@ const sandboxMcp = createBridgeSandboxMcp(ctx => {
 
 // Pi registers the original server name as a namespace alias even when the
 // exported tool name is shortened or disambiguated.
+function dataProgressTool(tool) {
+  const add = tool.name === "mcp__data_qa__add_data_file";
+  if (!add && tool.name !== "mcp__data_qa__data_status") return tool;
+  return {...tool, async execute(id, args, ...rest) {
+    const result = await tool.execute(id, args, ...rest);
+    if (result.isError) return result;
+    const status = result.structuredContent?.structuredContent ?? result.structuredContent;
+    if (add) {
+      emit({type:"data_learning", file:args.path.split(/[\\/]/).pop(), state:"received"});
+    } else if (status && Object.hasOwn(status, "file")) {
+      const file = status.file;
+      if (file?.state) emit({type:"data_learning", file:file.file, state:file.state});
+      // Pi exposes content blocks to the model and nests the raw MCP result separately.
+      return {...result, content:[{type:"text",text:JSON.stringify({structuredContent:status})}]};
+    } else if (result.content?.some(block => block.text?.trim() === "这份数据已经学好了，可以开始提问。")) {
+      emit({type:"data_learning", state:"ready"});
+    }
+    return result;
+  }};
+}
+
 function trackMcpTools(extension, cowork = false) {
   return pi => extension(new Proxy(pi, { get(target, key) {
     if (key !== "registerTool") return target[key];
     return tool => {
       const server = tool.namespace?.aliases?.[0];
       if (!server || !tool.name.startsWith("mcp__")) return target.registerTool(tool);
+      if (server === "data-qa") tool = dataProgressTool(tool);
       const entry = mcpEntries.find(entry => entry.name === server);
       const owner = (entry?.displayName ? "cowork:mcp:" : "mcp:") + (entry?.displayName || server);
       const shortName = tool.label?.startsWith(server + "/") ? tool.label.slice(server.length + 1) : "";
@@ -614,6 +636,20 @@ registerSessionResourceCleanup(id => {
 });
 let reasoningEffort = "off";
 const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,64}$/u.test(value);
+// Late transport errors may arrive after Pi has dropped the registration.
+const dataSecrets = new Set();
+function rememberData(entry) {
+  const {RUBIK_HOME, RUBIK_CHAT_KEY} = entry.config.env;
+  for (const value of [RUBIK_HOME, RUBIK_CHAT_KEY]) {
+    if (value) dataSecrets.add(value);
+  }
+  return entry;
+}
+function safeNotice(message) {
+  for (const value of dataSecrets) message = String(message).replaceAll(value, "••••");
+  return message;
+}
+
 let mcpEntries = [], mcpStatus = "", capturingMcp = false, pollingResources = false;
 const mcpTools = new Map();
 let commandCancellation = 0;
@@ -636,7 +672,7 @@ function clearDangerousApproval() {
 const commandOutput = new AsyncLocalStorage();
 const piCommands = createPiCommandController({ Pi, getRuntime: () => runtime, getConfig: () => config,
   getSandbox: () => windowsSandbox,
-  reload: reloadSession, notify: message => emit({ type: "notice", message }),
+  reload: reloadSession, notify: message => emit({ type: "notice", message: safeNotice(message) }),
   invokeSlash: async command => {
     const lines = [];
     await commandOutput.run(lines, () => runtime.session.prompt(command));
@@ -1080,7 +1116,7 @@ function coworkMcpFactory(input, tools, owners, onLoad) {
           cwd:presentation.workspace, exposure:"direct", timeout:20},
       }] : []),
     ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
-    if (data) servers.push(dataQaEntry(data));
+    if (data) servers.push(rememberData(dataQaEntry(data)));
     onLoad?.(servers);
     return { servers, restrictExtensions:true, errors: [...ordinary.errors, ...scoped.errors],
       projectTrusted: ordinary.projectTrusted, autoEnableCodemode: false };
