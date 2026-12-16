@@ -995,6 +995,15 @@ fn run(request: Request) -> Result<Value> {
             let rows = store.list(&catalog)?;
             Ok(json!({"root":request.root,"platform":store.platform,"assets":rows}))
         }
+        "data-qa-paths" => {
+            // Resolve the release layout even when installation has not started.
+            let mut paths = BTreeMap::new();
+            for asset in catalog.assets.iter().filter(|a| a.capability == "data-qa") {
+                let (platform, source) = store.variant(asset).context("unsupported_platform")?;
+                paths.extend(path_map(&store.folder(asset, platform), &source.paths)?);
+            }
+            Ok(json!(paths))
+        }
         "data-qa-space" => {
             let mut missing = 0_u64;
             for item in catalog.assets.iter().filter(|a| a.capability == "data-qa") {
