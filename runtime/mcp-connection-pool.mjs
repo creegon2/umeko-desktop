@@ -97,7 +97,7 @@ export class McpConnectionPool {
       entry = undefined;
     }
     if (!entry) {
-      entry = { leases: new Map(), ready: this.#closing.get(key), local: 'command' in options.entry.config };
+      entry = { leases: new Map(), ready: this.#closing.get(key), local: !options.sandboxIndependent && 'command' in options.entry.config };
       const notify = method => {
         for (const [lease, callbacks] of entry.leases) {
           if (method === 'onTools') lease.refreshTools();

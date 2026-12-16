@@ -5,14 +5,14 @@ import sysconfig
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer
 
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 
 SUPPORTED = sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'
 ASSETS = ('data-qa-engine', 'data-qa-bge-base-zh')
 TOOLS = tuple('mcp__data_qa__' + name for name in ('add_data_file', 'data_status', 'list_data', 'ask'))
-PROMPT = """Use the built-in data_qa tools for table questions. Submit every attached table by absolute path
+PROMPT = """Act as a data specialist. For table lookups, totals, filters and detail exports, proactively use the built-in data_qa tools. Submit every attached table by absolute path
 to add_data_file. An acknowledgement is not readiness. Wait for data_status to report readiness before ask.
 For existing sources consult list_data. Resolve ambiguous source choices with the user. Never invent results.
 Include the exact SQL and deliver the full returned CSV with submit_to_chatbox. Use Office skills for charts
@@ -63,6 +63,16 @@ class DataQA:
         self.waiting = {}
         if SUPPORTED:
             self.manager.operationFinished.connect(self.finished)
+            if isinstance(cowork, QObject):
+                self.renewal = QTimer(cowork)
+                self.renewal.timeout.connect(self.renew_running)
+                self.renewal.start(300_000)
+
+    def renew_running(self):
+        for record in data_records(self.b._pool):
+            lease = getattr(record, 'data_lease', None)
+            if lease and data_busy([record]) and not getattr(record, 'cancelled', False):
+                lease[0].data_grants.renew(lease[1], lease[2])
 
     def active(self, record):
         return SUPPORTED and self.cowork.profiles.get(record.cowork, {}).get('typeId') == 'data'
@@ -112,13 +122,16 @@ class DataQA:
             if intent is not None:
                 self.waiting.pop(record.key, None)
                 lease = getattr(record, 'data_lease', None)
-                if lease and (not lease[0].data_grants.resolve(lease[2]) or
+                if lease and (not lease[0].data_grants.renew(lease[1], lease[2]) or
                               (provider, model) != (record.provider, record.model)):
                     release(record)
                 if record.process and not getattr(record, 'data_lease', None):
                     record.stale = True
-                if record.process and record.stale and not getattr(record, 'data_lease', None) and record.busy:
-                    return False
+                if record.process and record.stale and not getattr(record, 'data_lease', None):
+                    if getattr(record, 'background_jobs_active', False) or getattr(record, 'subagents_active', False):
+                        raise ValueError('data.busy')
+                    if record.busy:
+                        return False
                 record.data_requested = True
             return True
         except (ValueError, RuntimeError, OSError) as error:

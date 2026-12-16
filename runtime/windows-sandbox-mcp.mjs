@@ -107,6 +107,7 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
         const transportEntry = resolveEntry(options.entry);
         return connectionPool.acquire({
           ...options, projectTrusted, transportEntry, sessionId,
+          sandboxIndependent: trustedDataConfigs.has(transportEntry.config),
           createTransport: (_server, work, auth) => deferredTransport(transportEntry, work, auth),
         }, create);
       },

@@ -743,11 +743,28 @@ class ConversationGrants:
                     return session, provider, model
         return None
 
+    def renew(self, session, token):
+        with self.lock:
+            row = self.entries.get(session)
+            now = time.monotonic()
+            if not row or row[0] != token or row[3] <= now:
+                return False
+            self.entries[session] = (*row[:3], now + 900, row[4])
+            return True
+
+    def cancel(self, session):
+        with self.lock:
+            row = self.entries.get(session)
+            active = tuple(row[4]) if row else ()
+        for request in active:
+            request.set()
+
     def attach(self, session, token, request):
         with self.lock:
             row = self.entries.get(session)
             if not row or row[0] != token or row[3] <= time.monotonic():
                 raise RequestCancelled()
+            self.entries[session] = (*row[:3], time.monotonic() + 900, row[4])
             row[4].add(request)
 
     def detach(self, session, request):
@@ -834,7 +851,7 @@ class LocalServer:
                     return
                 _, provider, model = self.data_scope
                 if not isinstance(body, dict):
-                    raise ValueError("这个文件读取不了，可能已损坏。请在 Excel 里打开并另存一份后再试。")
+                    raise ValueError("Invalid request body")
                 for key in list(body):
                     if key.startswith('_umeko_'):
                         del body[key]

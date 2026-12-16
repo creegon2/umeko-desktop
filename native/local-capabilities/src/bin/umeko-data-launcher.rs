@@ -60,6 +60,27 @@ fn main() -> anyhow::Result<()> {
             .chain(Some(0))
             .collect::<Vec<_>>()
     };
+    // Merge before creating any threads. Windows resolves environment names
+    // case-insensitively. The bridge already merged distinct source spellings.
+    let mut bypass = Vec::new();
+    for key in ["NO_PROXY", "no_proxy"] {
+        if let Ok(value) = env::var(key) {
+            for host in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if !bypass.iter().any(|s: &String| s.eq_ignore_ascii_case(host)) {
+                    bypass.push(host.to_owned());
+                }
+            }
+        }
+    }
+    for host in ["127.0.0.1", "localhost", "::1"] {
+        if !bypass.iter().any(|s| s.eq_ignore_ascii_case(host)) {
+            bypass.push(host.into());
+        }
+    }
+    // SAFETY: Windows only, before spawning the child or the input thread.
+    unsafe {
+        env::set_var("NO_PROXY", bypass.join(","));
+    }
     let mut cmd = wide(Path::new(&format!("\"{}\"", exe.display())));
     let (child_in, mut input) = io::pipe()?;
     let (output, child_out) = io::pipe()?;
@@ -123,11 +144,23 @@ fn main() -> anyhow::Result<()> {
     };
     drop((child_in, child_out));
     // No inherited writer keeps the engine alive after Pi closes its input.
+    let private = home
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("invalid home"))?
+        .canonicalize()?;
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut line = Vec::new();
         while stdin.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
-            if input.write_all(&line).is_err() {
+            if let Some(refused) = refused_import(&line, &private) {
+                let mut out = io::stdout().lock();
+                if writeln!(out, "{refused}")
+                    .and_then(|_| out.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            } else if input.write_all(&line).is_err() {
                 break;
             }
             line.clear();
@@ -135,16 +168,40 @@ fn main() -> anyhow::Result<()> {
         drop(input);
         drop(job);
     });
-    let mut stdout = io::stdout().lock();
+
     let mut reader = io::BufReader::new(output);
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? != 0 {
+        let mut stdout = io::stdout().lock();
         forward(&line, &mut stdout, &home, &exports)?;
         stdout.flush()?;
         line.clear();
     }
     drop(process);
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn refused_import(line: &[u8], private: &std::path::Path) -> Option<serde_json::Value> {
+    let msg = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+    if msg["method"] != "tools/call" || msg["params"]["name"] != "add_data_file" {
+        return None;
+    }
+    let target = msg["params"]["arguments"]["path"]
+        .as_str()
+        .map(std::path::Path::new)
+        .filter(|p| p.is_absolute())
+        .and_then(|p| p.canonicalize().ok());
+    if let Some(path) = target
+        && !path
+            .ancestors()
+            .any(|p| p.as_os_str().eq_ignore_ascii_case(private.as_os_str()))
+        && path.is_file()
+    {
+        return None;
+    }
+    Some(serde_json::json!({"jsonrpc":"2.0","id":msg["id"],
+        "error":{"code":-32602,"message":"data_qa_invalid_import_path"}}))
 }
 
 #[cfg(any(windows, test))]
@@ -157,7 +214,10 @@ fn forward(
     if let Ok(mut msg) = serde_json::from_slice::<serde_json::Value>(line)
         && let Some(result) = msg.get_mut("result")
     {
-        publish(result, home, exports)?;
+        if publish(result, home, exports).is_err() {
+            msg = serde_json::json!({"jsonrpc":"2.0","id":msg["id"],
+                "error":{"code":-32603,"message":"data_qa_export_failed"}});
+        }
         writeln!(output, "{}", msg)?;
     } else {
         output.write_all(line)?;
@@ -170,6 +230,16 @@ fn publish(
     value: &mut serde_json::Value,
     home: &std::path::Path,
     exports: &std::path::Path,
+) -> anyhow::Result<()> {
+    publish_once(value, home, exports, &mut std::collections::HashSet::new())
+}
+
+#[cfg(any(windows, test))]
+fn publish_once(
+    value: &mut serde_json::Value,
+    home: &std::path::Path,
+    exports: &std::path::Path,
+    copied: &mut std::collections::HashSet<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     use serde_json::Value;
     match value {
@@ -186,9 +256,12 @@ fn publish(
                         .eq_ignore_ascii_case(home.canonicalize()?.as_os_str())
                 {
                     let dest = exports.join(src.file_name().unwrap());
-                    let mut tmp = tempfile::NamedTempFile::new_in(exports)?;
-                    std::io::copy(&mut std::fs::File::open(src)?, &mut tmp)?;
-                    tmp.persist(&dest)?;
+                    if copied.insert(src.clone()) {
+                        std::fs::create_dir_all(exports)?;
+                        let mut tmp = tempfile::NamedTempFile::new_in(exports)?;
+                        std::io::copy(&mut std::fs::File::open(src)?, &mut tmp)?;
+                        tmp.persist(&dest)?;
+                    }
                     *path = dest.to_string_lossy().into_owned();
                 }
             }
@@ -196,16 +269,16 @@ fn publish(
                 && let Ok(mut data) = serde_json::from_str::<Value>(text)
                 && data.get("csv").is_some()
             {
-                publish(&mut data, home, exports)?;
+                publish_once(&mut data, home, exports, copied)?;
                 *text = data.to_string();
             }
             for val in fields.values_mut() {
-                publish(val, home, exports)?;
+                publish_once(val, home, exports, copied)?;
             }
         }
         Value::Array(items) => {
             for item in items {
-                publish(item, home, exports)?;
+                publish_once(item, home, exports, copied)?;
             }
         }
         _ => {}
@@ -240,5 +313,36 @@ fn forwards_non_json_without_altering_line_endings() -> anyhow::Result<()> {
     let mut output = Vec::new();
     forward(input, &mut output, dir.path(), dir.path())?;
     assert_eq!(output, input);
+    Ok(())
+}
+
+#[test]
+fn exports_recreated_after_removal() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let exports = root.path().join("out");
+    let src = root.path().join("data.csv");
+    std::fs::write(&src, "a\n1")?;
+    let mut msg = serde_json::json!({"csv":src});
+    publish(&mut msg, root.path(), &exports)?;
+    assert_eq!(std::fs::read(exports.join("data.csv"))?, b"a\n1");
+    Ok(())
+}
+
+#[test]
+fn refuses_other_conversations_and_allows_workspace_import() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let private = dir.path().join("data-private");
+    std::fs::create_dir_all(private.join("other"))?;
+    for (path, blocked) in [
+        (private.join("other/input.csv"), true),
+        (dir.path().join("public.csv"), false),
+    ] {
+        std::fs::write(&path, "field\nrow")?;
+        let call = serde_json::json!({"id":11,"method":"tools/call","params":{"name":"add_data_file","arguments":{"path":path}}});
+        assert_eq!(
+            refused_import(call.to_string().as_bytes(), &private.canonicalize()?).is_some(),
+            blocked
+        );
+    }
     Ok(())
 }

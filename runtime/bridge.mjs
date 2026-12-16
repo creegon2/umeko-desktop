@@ -59,7 +59,7 @@ if (existsSync(bundledBin)) process.env.PATH = bundledBin + delimiter + (process
 for (const key of Object.keys(process.env)) {
   if (blockedShellEnvKey(key)) delete process.env[key];
 }
-process.env.NO_PROXY = [process.env.NO_PROXY || process.env.no_proxy || "", "127.0.0.1", "localhost", "::1"].filter(Boolean).join(",");
+process.env.NO_PROXY = [...new Set([process.env.NO_PROXY, process.env.no_proxy, "127.0.0.1", "localhost", "::1"].filter(Boolean).flatMap(value => value.split(",")).map(value => value.trim()).filter(Boolean))].join(",");
 process.env.no_proxy = process.env.NO_PROXY;
 installProviderPolicy();
 const Pi = await import("@earendil-works/pi-coding-agent");

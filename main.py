@@ -316,6 +316,11 @@ if __name__ == "__main__":
             attach(app, controller, Path(os.environ["UMEKO_SHELL_SMOKE_DIRECTORY"]), engine.rootObjects()[0])
         else:
             QTimer.singleShot(5500 if preview_url else 1500, app.quit)
+    # A lab tray-exit run must not use --smoke (which schedules an automatic quit).
+    if "--smoke" not in sys.argv and os.environ.get("UMEKO_SMOKE_STACKS"):
+        import faulthandler
+        _exit_stacks = open(os.environ["UMEKO_SMOKE_STACKS"], "w", encoding="utf-8")
+        app.aboutToQuit.connect(lambda: faulthandler.dump_traceback_later(30, file=_exit_stacks))
     result = app.exec()
     diagnostic("EXIT:" + str(result))
     import shiboken6

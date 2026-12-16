@@ -97,3 +97,65 @@ test('a paused pair labels the partial component as paused and leaves untouched 
   downloads.paused = [];
   assert.equal(transfer(engine).state, 'interrupted');
 });
+
+import {pathToFileURL} from 'node:url';
+
+for (const layer of ['cowork', 'ordinary']) {
+  for (const spelling of ['path','home','url','whitespace']) {
+    test(layer+' refuses private chatbox items: '+spelling,()=>{
+      const denyRead=join(homedir(),'private fixture');
+      const file=join(denyRead,'elsewhere','fixture.txt');
+      const path={path:file,home:'@~/private fixture/elsewhere/fixture.txt',
+        url:pathToFileURL(file).href,whitespace:'   '+file+' '}[spelling];
+      const policy={windowsSandbox:{enabled:true,denyRead}};
+      assert.equal(privateDataBlock(policy,'submit_to_chatbox',{items:[{path:'ok.csv'},{path}]},tmpdir())?.block,true);
+    });
+  }
+}
+for(const enabled of [true,false]) test('data import always checks the root, sandbox '+enabled,()=>{
+  const denyRead=join(tmpdir(),'data-private');
+  const policy={windowsSandbox:{enabled, denyRead}};
+  const name='mcp__data_qa__add_data_file';
+  assert.equal(privateDataBlock(policy,name,{path:join(denyRead,'other','dataset.csv')},tmpdir())?.block,true);
+  assert.equal(privateDataBlock(policy,name,{path:join(tmpdir(),'exports','file.csv')},tmpdir()),undefined);
+});
+test('preserve both loopback exception lists',()=>{
+  const code=readFileSync(new URL('../runtime/bridge.mjs',import.meta.url),'utf8');
+  const setup=code.split('\n').filter(line=>/^process\.env\.(NO_PROXY|no_proxy) =/.test(line)).join('\n');
+  const env={NO_PROXY:'one.invalid',no_proxy:'two.invalid'};
+  Function('process',setup)({env});
+  for(const key of ['NO_PROXY','no_proxy'])
+    assert.deepEqual(new Set(env[key].split(',')),new Set(['one.invalid','two.invalid','127.0.0.1','localhost','::1']));
+});
+test('speech transfer queues a distinct data status',()=>{
+  const qml=readFileSync(new URL('../app/qml/ConversationPane.qml',import.meta.url),'utf8');
+  const expr=qml.match(/readonly property bool dataQueued: (.+)/)?.[1];
+  assert.ok(expr);
+  const state=Function('transfer','dataIds','return '+expr);
+  const ids=['data-qa','data-qa-engine','data-qa-bge-base-zh'];
+  for (const id of ids) assert.ok(state({active:'asr-engine',queued:[id]},ids));
+  assert.equal(state({active:'asr-engine',queued:[]},ids),false);
+});
+
+test('sandbox refresh reconnects only ordinary local servers', async()=>{
+  let opts;
+  const adapter=createWindowsSandboxMcp({
+    platform:'win32', createExtension:config=>()=>{opts=config;},
+    loadConfig:()=>({servers:[]})
+  });
+  adapter.extension({on(){}});
+  opts.loadConfig({sessionManager:{getSessionId:()=> 'one'}});
+  const trusted=dataQaEntry({launcher:'test',engine:'test',workspace:tmpdir(),env:{}});
+  let count=0;
+  const connect=entry=>opts.acquireConnection({entry,cwd:tmpdir()},()=>({
+    async reconnect(){count++;}, async close(){}
+  }));
+  const own=connect(trusted);
+  await adapter.invalidate();
+  assert.equal(count,0);
+  await own.close();
+  const foreign=connect(structuredClone(trusted));
+  await adapter.invalidate();
+  assert.equal(count,1);
+  await foreign.close();
+});
