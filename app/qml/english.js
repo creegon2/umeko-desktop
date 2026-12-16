@@ -1,5 +1,8 @@
 .pragma library
 var strings = {
+  "data.confirm.title": "data.confirm.title.en",
+  "data.confirm.detail": "data.confirm.detail.en",
+  "data.confirm.button": "data.confirm.button.en",
   "data.queued": "data.queued.en",
   "data.busy": "data.busy.en",
   "问数": "Data Q&A",
