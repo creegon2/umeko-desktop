@@ -80,6 +80,18 @@ class SessionFilesTests(unittest.TestCase):
         self.assertEqual(Store(self.profile).load_sessions(),[])
         self.b._merge_native_sessions([a,b]);self.assertEqual(self.b._sessions,[],'A stale discovery result resurrected deleted history')
 
+    def test_delete_data_conversation_removes_only_its_home(self):
+        session=self.session('data')
+        key='d'*12
+        self.b.store.data['sessionMeta'][session['id']]={'dataQaId':key}
+        root=self.b.cowork.root/'data-private'
+        for name in (key,'hb','e'*32):
+            (root/name).mkdir(parents=True)
+        self.files.deleteSession(session['id'])
+        self.finished()
+        self.assertFalse(self.files.failure,self.files.failure)
+        self.assertEqual(sorted(p.name for p in root.iterdir()),['e'*32,'hb'])
+
     def test_running_subagent_blocks_whole_project_before_any_file_is_erased(self):
         a=self.session('first');b=self.session('second')
         live=self.b._new_view(str(self.workspace));live.id=b['id'];live.subagents_active=True;self.b._pool.touch(live)
