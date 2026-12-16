@@ -1,5 +1,7 @@
 .pragma library
 var strings = {
+  "data.queued": "data.queued.en",
+  "data.busy": "data.busy.en",
   "问数": "Data Q&A",
   "拖入 Excel 或 CSV，直接提问，查数、汇总和导出明细。": "Drop in Excel or CSV files and ask questions to look up, total and export your data.",
   "看看这份表格能回答哪些问题": "What can I ask about this spreadsheet?",
