@@ -36,7 +36,9 @@ fn main() -> anyhow::Result<()> {
     let exports = PathBuf::from(env::var_os("RUBIK_EXPORT_DIR").unwrap());
     anyhow::ensure!(exe.is_absolute() && home.is_absolute() && exports.is_absolute());
     // The daemon can stage exports in its home until publication.
-    let _ = std::fs::create_dir_all(&exports);
+    if env::var("UMEKO_STAGE_EXPORT").as_deref() != Ok("1") {
+        let _ = std::fs::create_dir_all(&exports);
+    }
     std::fs::create_dir_all(&home)?;
     // Pi may start a replacement while the previous transport is retiring.
     // Serialize this one home, never unrelated conversations.

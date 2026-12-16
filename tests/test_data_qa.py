@@ -94,6 +94,7 @@ class DataQA(unittest.TestCase):
             (root/'workspace').mkdir()
             manager=Mock()
             manager.paths.return_value={}
+            manager._request.return_value={"engine":"rubik.exe","weights":"weights"}
             store=NS(data={'agent':{},'sessionMeta':{}},default_workspace=root/'workspace',save=Mock())
             server=NS(port=1,data_grants=gateway_module.ConversationGrants())
             backend=NS(localCapabilities=manager,store=store,root=root,toast=Mock(),private_server=server,
@@ -116,6 +117,10 @@ class DataQA(unittest.TestCase):
             self.assertTrue(role.guard(r,[],'p','m','draft'))
             desc=role.descriptor(r)
             env=desc['env']
+            self.assertEqual(env['UMEKO_STAGE_EXPORT'],'0')
+            self.assertEqual(Path(env['RUBIK_HB_HOME']),root/'cowork'/'data-private'/'hb')
+            self.assertNotIn('USERPROFILE',env)
+            self.assertNotIn('HOME',env)
             self.assertEqual(env['RUBIK_EMBED_MODEL'],'bge-base-zh-v1.5')
             self.assertTrue(env['RUBIK_CHAT_URL'].endswith('/v1'))
             self.assertFalse(Path(env['RUBIK_HOME']).is_relative_to(store.default_workspace))
@@ -126,6 +131,10 @@ class DataQA(unittest.TestCase):
             self.assertIsNone(server.data_grants.resolve(env['RUBIK_CHAT_KEY']))
             r.id='second'
             self.assertNotEqual(role.paths(r)[1],Path(env['RUBIK_HOME']))
+            with patch('app.data_qa.EXPORT_LIMIT',1):
+                fallback=role.descriptor(r)['env']
+                self.assertEqual(fallback['UMEKO_STAGE_EXPORT'],'1')
+                self.assertEqual(fallback['RUBIK_HB_HOME'],env['RUBIK_HB_HOME'])
 
     def test_queued_import_keeps_files(self):
         manager=NS(busy=True,_download_queue={},_import_files={},downloadsChanged=Mock())
@@ -189,6 +198,11 @@ class DataQA(unittest.TestCase):
             root=Path(td)
             def check(file):
                 return request_assets(ROOT,root,'table-check',binary=binary,path=str(root/'home'),paths=[str(file)])
+            if sys.platform == 'win32':
+                planned=request_assets(ROOT,root,'data-qa-paths',binary=binary)
+                self.assertEqual(Path(planned['engine']).name,'rubik.exe')
+                self.assertEqual(Path(planned['weights']).name,'bge-base-zh-v1.5')
+                self.assertFalse(Path(planned['engine']).exists())
             required=request_assets(ROOT,root,'data-qa-space',binary=binary)['required']
             self.assertEqual(required, (235835645*33+9)//10)
             csv=root/'input.csv'
@@ -339,7 +353,8 @@ class ReviewRegressions(unittest.TestCase):
             b=NS(store=NS(data={'agent':{},'selectedProvider':'a','selectedModel':'x','sessionMeta':{}}),
                  modelGroupSelected=False,localCapabilities=Mock(),gateway=Mock())
             cow=NS(active=True,activeRole='',_launch_type='data',root=Path(td),b=b,profiles={})
-            data_qa.DataQA(cow).dropped(NS(cowork='',attachments=[{'path':'x.csv'}]))
+            b.localCapabilities.paths.return_value={'engine':'rubik.exe','weights':'weights'}
+            data_qa.DataQA(cow).dropped(NS(key='one',cowork='',attachments=[{'path':'x.csv'}]))
             self.assertFalse(b.store.data['sessionMeta'])
             self.assertEqual(b.localCapabilities._request.call_args.kwargs['path'],str(Path(td)/'data-private'))
 
@@ -372,7 +387,8 @@ class TicketRegressions(unittest.TestCase):
     def test_stale_with_background_work_keeps_draft(self):
         from app.data_qa import DataQA
         b=NS(store=NS(data={'agent':{}}),gateway=Mock(),localCapabilities=Mock(),toast=Mock())
-        qa=DataQA(NS(b=b))
+        b.localCapabilities.paths.return_value={'engine':'rubik.exe','weights':'weights'}
+        qa=DataQA(NS(b=b,root=Path.cwd()))
         qa.paths=Mock(return_value=('x',Path('x'),Path('out')))
         rec=NS(key='a',busy=False,stale=True,process=object(),background_jobs_active=True)
         self.assertFalse(qa.guard(rec,[],'a','model','draft'))
@@ -384,7 +400,8 @@ class TicketRegressions(unittest.TestCase):
                subagents_active=False,draft='question',attachments=[])
         backend=NS(_view=rec,_closing=False,store=NS(data={'agent':{}}),gateway=Mock(),
                    localCapabilities=Mock(),toast=Mock(),send=Mock())
-        qa=DataQA(NS(b=backend))
+        backend.localCapabilities.paths.return_value={'engine':'rubik.exe','weights':'weights'}
+        qa=DataQA(NS(b=backend,root=Path.cwd()))
         qa.active=lambda r: True
         qa.paths=lambda r: ('id',Path('home'),Path('exports'))
         with patch('app.data_qa.QTimer.singleShot',side_effect=lambda _,fn:fn()):
@@ -459,3 +476,52 @@ class TicketRegressions(unittest.TestCase):
                 self.assertEqual(qa.paths(rec)[0],key)
                 self.assertEqual(qa.paths(NS(id='old',workspace=''))[0],'a'*32)
                 store.save.assert_called_once()
+
+    def test_windows_path_budget_is_utf16_and_resolved(self):
+        from app.data_qa import path_fits, HOME_LIMIT, ENGINE_LIMIT, WEIGHTS_LIMIT, EXPORT_LIMIT
+        self.assertEqual((HOME_LIMIT,ENGINE_LIMIT,WEIGHTS_LIMIT,EXPORT_LIMIT),(104,157,244,200))
+        root=Path(tempfile.gettempdir()).anchor
+        for limit in (HOME_LIMIT,ENGINE_LIMIT,WEIGHTS_LIMIT,EXPORT_LIMIT):
+            exact=Path(root)/('a'*(limit-len(root)-2)+'😀')
+            self.assertTrue(path_fits(exact,limit))
+            self.assertFalse(path_fits(Path(str(exact)+'中'),limit))
+
+    def test_too_long_prevents_first_download(self):
+        from app.data_qa import DataQA
+        with tempfile.TemporaryDirectory() as td:
+            store=NS(data={'sessionMeta':{},'agent':{}},default_workspace=Path(td)/'work',save=Mock())
+            manager=Mock()
+            manager.paths.return_value={}
+            manager._request.return_value={'engine':'rubik.exe','weights':'weights'}
+            b=NS(store=store,localCapabilities=manager,toast=Mock(),gateway=Mock(),_pool=NS(records={}))
+            qa=DataQA(NS(b=b,root=Path(td)/('q'*104)))
+            r=NS(id='one',key='x',workspace='',draft='ask')
+            self.assertFalse(qa.guard(r,[],'p','m',r.draft))
+            self.assertEqual(r.data_refusal,'path_too_long')
+            manager.perform.assert_not_called()
+            self.assertEqual(r.draft,'ask')
+            qa.cowork.root=Path(td)
+            for key in ('engine','weights'):
+                manager._request.return_value={'engine':'rubik.exe','weights':'weights',key:str(Path(td)/('d'*245)/'part')}
+                self.assertFalse(qa.guard(r,[],'p','m',r.draft))
+                self.assertEqual(r.data_refusal,'path_too_long')
+                manager.perform.assert_not_called()
+
+    def test_shared_home_excluded_from_conversation_lifecycle(self):
+        from app.data_qa import DataQA, retire_idle, release
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            hb=root/'data-private'/'hb'
+            hb.mkdir(parents=True)
+            marker=hb/'system.db'
+            marker.write_bytes(b'fixture')
+            meta={'one':{'dataQaId':'hb'}}
+            r=NS(id='one',key='a',workspace='',busy=False,data_requested=True,process=object())
+            pool=NS(records={'a':r},retire=release)
+            store=NS(data={'sessionMeta':meta},save=Mock(),default_workspace=root/'work')
+            qa=DataQA(NS(root=root,b=NS(localCapabilities=Mock(),store=store,_pool=pool)))
+            self.assertNotEqual(qa.paths(r)[1],hb)
+            with patch('app.data_qa.HB_HOME_LIMIT',1):
+                self.assertEqual(qa.path_problem(r),'path_too_long')
+            retire_idle(pool)
+            self.assertEqual(marker.read_bytes(),b'fixture')

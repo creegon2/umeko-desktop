@@ -10,6 +10,9 @@ from PySide6.QtCore import QObject, QTimer
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 
 SUPPORTED = sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'
+# measured by the engine side, 2026-12-16; the bridge's START_ERROR is the final guard
+HOME_LIMIT, ENGINE_LIMIT, WEIGHTS_LIMIT, EXPORT_LIMIT = 104, 157, 244, 200
+HB_HOME_LIMIT = 97
 ASSETS = ('data-qa-engine', 'data-qa-bge-base-zh')
 TOOLS = tuple('mcp__data_qa__' + name for name in ('add_data_file', 'data_status', 'list_data', 'ask'))
 PROMPT = """Act as a data specialist. For table lookups, totals, filters and detail exports, proactively use the built-in data_qa tools. Submit every attached table by absolute path
@@ -17,6 +20,10 @@ to add_data_file. An acknowledgement is not readiness. Wait for data_status to r
 For existing sources consult list_data. Resolve ambiguous source choices with the user. Never invent results.
 Include the exact SQL and deliver the full returned CSV with submit_to_chatbox. Use Office skills for charts
 and workbook deliverables. Never open the private engine state or print its settings."""
+
+
+def path_fits(path, limit):
+    return len(str(Path(path).resolve()).encode('utf-16-le')) <= limit * 2
 
 
 def configure(defaults):
@@ -94,6 +101,25 @@ class DataQA:
     def installed(self):
         return all(self.manager.paths(asset) for asset in ASSETS)
 
+    def path_problem(self, record, *, overview=False):
+        root = self.cowork.root / 'data-private'
+        meta = self.b.store.data.get('sessionMeta', {}).get(
+            getattr(record, 'id', '') or 'pending-' + record.key, {})
+        key = meta.get('dataQaId')
+        if overview or not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{32}', key):
+            key = '0' * 12
+        if not path_fits(root / key, HOME_LIMIT) or not path_fits(root / 'hb', HB_HOME_LIMIT):
+            return 'path_too_long'
+        engine, weights = (self.manager.paths(a) for a in ASSETS)
+        if not (engine and weights):
+            planned = self.manager._request(self.manager._root, 'data-qa-paths')
+            engine = engine or planned
+            weights = weights or planned
+        if (not path_fits(Path(engine['engine']).parent, ENGINE_LIMIT)
+                or not path_fits(weights['weights'], WEIGHTS_LIMIT)):
+            return 'path_too_long'
+        return None
+
     def paths(self, record):
         meta = self.b.store.data['sessionMeta'].setdefault(record.id or 'pending-' + record.key, {})
         key = meta.get('dataQaId')
@@ -130,6 +156,9 @@ class DataQA:
                     self.b.gateway.resolve(model, provider)
                 except ValueError:
                     raise ValueError('请先选择模型再发送，刚才的内容已保留。') from None
+            record.data_refusal = self.path_problem(record, overview=overview)
+            if record.data_refusal:
+                raise ValueError('path_too_long')
             home = self.cowork.root / 'data-private' if overview else self.paths(record)[1]
             self.manager._request(self.manager._root, 'table-check', path=str(home),
                                   paths=[item['path'] for item in files])
@@ -202,6 +231,8 @@ class DataQA:
     def descriptor(self, record):
         if not getattr(record, 'data_requested', False) or not self.installed():
             return None
+        if self.path_problem(record):
+            raise ValueError('path_too_long')
         key, home, exports = self.paths(record)
         engine, weights = (self.manager.paths(a) for a in ASSETS)
         folder = Path(sys._MEIPASS) if hasattr(sys, '_MEIPASS') else self.b.root / 'build'
@@ -210,7 +241,9 @@ class DataQA:
         token = server.data_grants.issue(key, record.provider, record.model)
         record.data_lease = (server, key, token)
         return {'launcher': str(launcher), 'engine': engine['engine'], 'workspace': str(exports.parent.parent),
-                'env': {'RUBIK_HOME': str(home), 'RUBIK_EXPORT_DIR': str(exports),
+                'env': {'RUBIK_HOME': str(home), 'RUBIK_HB_HOME': str(home.parent / 'hb'),
+                        'RUBIK_EXPORT_DIR': str(exports),
+                        'UMEKO_STAGE_EXPORT': '1' if not path_fits(exports, EXPORT_LIMIT) else '0',
                         'RUBIK_WEIGHTS': weights['weights'], 'RUBIK_EMBED_MODEL': 'bge-base-zh-v1.5',
                         'RUBIK_CHAT_URL': f'http://127.0.0.1:{server.port}/v1',
                         'RUBIK_CHAT_KEY': token, 'RUBIK_CHAT_MODEL': record.model}}
