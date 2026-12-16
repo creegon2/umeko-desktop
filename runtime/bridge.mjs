@@ -215,6 +215,102 @@ function uvxEnvironment(server, batch) {
     UV_PYTHON_INSTALL_DIR: join(folder, "python"), UV_PYTHON_BIN_DIR: join(folder, "bin"),
   } } };
 }
+// Dynamic registration uses a session-owned marker. No launch data enters Pi's registry.
+const dataRegistrations = new Map();
+const dataRequests = new Map();
+const dataSource = "<inline:data-qa>";
+const dataNames = ["add_data_file", "data_status", "list_data", "ask"].map(name => createMcpToolName("data-qa", name));
+const dataKey = (sessionId, scope, source, name, generation) =>
+  JSON.stringify([sessionId, scope, source, name, generation]);
+
+function resolveDesktopEntry(entry, sessionId) {
+  if (entry.config.command !== "") return preparedMcpServer(entry);
+  const key = dataKey(sessionId, entry.scope, entry.source, entry.name, entry.config.args?.[0]);
+  const current = dataRegistrations.get(key);
+  if (!current || current.signal?.aborted) throw new Error("data_qa_unavailable");
+  return current.entry;
+}
+
+function dataDiagnostics(entries) {
+  return [...entries, ...Array.from(dataRegistrations.values(), row => row.entry)];
+}
+
+function dataRegistrationExtension(pi) {
+  pi.on("session_start", (_event, ctx) => {
+    const id = ctx.sessionManager.getSessionId();
+    dataOwners.set(id, pi);
+  });
+  pi.on("session_shutdown", (_event, ctx) => {
+    const id = ctx.sessionManager.getSessionId();
+    if (dataOwners.get(id) === pi) dataOwners.delete(id);
+    for (const [key, row] of dataRegistrations) {
+      if (row.pi === pi) {
+        dataRegistrations.delete(key);
+        row.finish(false);
+      }
+    }
+  });
+}
+const dataOwners = new Map();
+
+async function enableDataQa(ctx, signal) {
+  const sessionId = ctx.sessionManager.getSessionId();
+  const pi = dataOwners.get(sessionId);
+  const refused = reason => ({ok:false, status:"unavailable", tools:[], reason});
+  if (!pi || runtime?.session.sessionManager.getSessionId() !== sessionId || sideWorker ||
+      config.agent?.safeMode || config.pluginSessionPolicy || config.globalCoordinator || config.terminalOwned)
+    return refused("disabled");
+  const previous = [...dataRegistrations.values()].find(row => row.pi === pi);
+  if (previous?.ready) return {ok:true, status:"ready", tools:previous.tools};
+  if (previous || mcpEntries.some(row => mcpNamespace(row.name) === mcpNamespace("data-qa")))
+    return refused("conflict");
+  const id = crypto.randomUUID();
+  const key = dataKey(sessionId, "extension", dataSource, "data-qa", id);
+  const {promise, resolve:finish} = Promise.withResolvers();
+  const cancel = () => finish(false);
+  const timer = setTimeout(cancel, 90000);
+  let registered = false, success = false, reason = "unavailable";
+  try {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", cancel, {once:true});
+    dataRequests.set(id, input => {
+      if (!input.descriptor) {
+        if (["unsupported_platform","missing_components","safe_mode","no_model","busy","disabled"].includes(input.reason))
+          reason = input.reason;
+        return cancel();
+      }
+      if (signal?.aborted || dataOwners.get(sessionId) !== pi) return cancel();
+      try {
+        const entry = dataQaEntry(input.descriptor);
+        const tools = dataNames.filter(name => !blockedToolNames(config.blockedTools).includes(name) &&
+          toolSelection(config.piCapabilities, {name,owner:"mcp:data-qa"}));
+        if (!tools.length) return cancel();
+        dataRegistrations.set(key, {pi, entry, tools, finish, signal, ready:false});
+        pi.registerMcpServer("data-qa", {command:"", args:[id], timeout:300, exposure:"direct"});
+        registered = true;
+      } catch { cancel(); }
+    });
+    emit({type:"data_qa_request", id});
+    if (!(await promise) || signal?.aborted) return refused(reason);
+    const row = dataRegistrations.get(key);
+    if (!row || dataOwners.get(sessionId) !== pi) return refused("disabled");
+    pi.setActiveTools([...new Set([...pi.getActiveTools(), ...row.tools])]);
+    if (!row.tools.every(name => pi.getActiveTools().includes(name))) return refused("disabled");
+    row.ready = success = true;
+    row.signal = undefined;
+    return {ok:true,status:"ready",tools:row.tools};
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    dataRequests.delete(id);
+    if (!success) {
+      dataRegistrations.delete(key);
+      if (registered) pi.unregisterMcpServer("data-qa");
+      emit({type:"data_qa_rollback", id});
+    }
+  }
+}
+
 function preparedMcpServer(server) {
   const agentDir = process.env.PI_CODING_AGENT_DIR;
   if (!agentDir || !usesUvx(server.config)) return server;
@@ -234,7 +330,7 @@ function createBridgeSandboxMcp(loadConfig) {
   return createWindowsSandboxMcp({
     createExtension: Pi.createMcpExtension,
     createTransport: createDefaultTransport,
-    resolveEntry: preparedMcpServer,
+    resolveEntry: resolveDesktopEntry,
     registerCleanup: registerSessionResourceCleanup,
     onCleanupError: error => emit({ type: "notice", message: String(error) }),
     async prepareTransport(server, work, auth, signal) {
@@ -280,7 +376,14 @@ function trackMcpTools(extension, cowork = false) {
       const shortName = tool.label?.startsWith(server + "/") ? tool.label.slice(server.length + 1) : "";
       mcpTools.set(tool.name, { server, owner, exposure: tool.exposure || "direct", shortName });
       const enabled = cowork || toolSelection(config.piCapabilities, { ...tool, owner });
-      return target.registerTool(enabled ? tool : { ...tool, exposure: "hidden" });
+      const result = target.registerTool(enabled ? tool : { ...tool, exposure: "hidden" });
+      if (server === "data-qa" && enabled) {
+        for (const row of dataRegistrations.values()) {
+          if (!row.ready && row.tools.every(name => row.pi.getAllTools().some(t => t.name === name && t.exposure === "direct")))
+            row.finish(true);
+        }
+      }
+      return result;
     };
   } }));
 }
@@ -1325,8 +1428,9 @@ async function init(input) {
                 factory:createApplyPatchExtension(applyPatchEnabled)}] : []),
           { name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) },
           { name: "generation", builtin: true, replaceable: false, factory: generationExtension },
+          { name: "data-qa", hidden: true, replaceable: false, factory: dataRegistrationExtension },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
-            umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
+            umekoControl.extension(pi, { enableDataQa, runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
               manageSelf: (args, signal) => manageCoordinator({Pi, input, session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
@@ -1529,11 +1633,11 @@ async function capabilities() {
     mcp: entries.map(entry => {
       const line = mcpStatus.split("\n").find(line => line.startsWith(entry.name + ": "));
       const owner = (entry.displayName ? "cowork:mcp:" : "mcp:") + (entry.displayName || entry.name);
-      const state = line ? redactMcpDiagnostic(line.slice(entry.name.length + 2), [entry]) : !runningMcp || entry.config.enabled === false ? "disabled" : "starting";
+      const state = line ? redactMcpDiagnostic(line.slice(entry.name.length + 2), dataDiagnostics([entry])) : !runningMcp || entry.config.enabled === false ? "disabled" : "starting";
       return { name: entry.name, scope: entry.override ? "project" : entry.scope, state, exposure: entry.config.exposure || "codemode",
         tools: catalog.filter(tool => tool.owner === owner).map(tool => ({ name: tool.name, description: tool.description })) };
     }),
-    mcpStatus: redactMcpDiagnostic(mcpStatus, entries),
+    mcpStatus: redactMcpDiagnostic(mcpStatus, dataDiagnostics(entries)),
     diagnostics: [...runtime.diagnostics, ...session.resourceLoader.getExtensions().errors].map(e => ({ message: e.message || e.error })),
   };
 }
@@ -1775,6 +1879,12 @@ async function execute(input) {
     return;
   }
   if (input.type === "loop_review_response") { loopReview.response(input); return; }
+  if (input.type === "data_qa_response") {
+    const respond = dataRequests.get(input.id);
+    dataRequests.delete(input.id);
+    respond?.(input);
+    return;
+  }
   if (input.type === "umeko_response") { umekoControl.response(input); return; }
   if (input.type === "system_subagent_counts") {
     emit({ type: input.type, id: input.id, counts: subagents.loadedSessionCounts() });
