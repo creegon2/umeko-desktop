@@ -240,3 +240,16 @@ test('session-owned registration survives refresh, fails closed on mismatch and 
   state.exposeNativeTools(session);
   assert.deepEqual(active,['read']);
 });
+
+test('the Cowork execution guard follows only the calling session’s enabled group',async()=>{
+  const {coworkTools}=await import('../runtime/cowork-tools.mjs');
+  let gate;
+  const toolName='mcp__data_qa__list_data';
+  const scope={};
+  const api={on:(type,fn)=>{if(type==='tool_call')gate=fn;}, registerTool(){}};
+  coworkTools(api,['read'],{sessionTools:ctx=>ctx===scope?[toolName]:[]});
+  assert.equal(gate({toolName},{}).block,true);
+  assert.equal(gate({toolName},scope),undefined);
+  assert.equal(gate({toolName:'bash'},scope).block,true);
+  assert.equal(gate({toolName:'read'},scope),undefined);
+});

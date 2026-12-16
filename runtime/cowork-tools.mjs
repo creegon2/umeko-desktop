@@ -717,8 +717,8 @@ export function coworkTools(pi, allowedTools, options = {}) {
   const allowed = new Set(allowedTools);
   registerCoworkLocalTools(pi, allowed, options.prepareLocalCommand, options);
   if (!options.keepOtherTools) {
-    pi.on("tool_call", event => {
-      if (!allowed.has(event.toolName)) return {block: true, reason: "This tool is outside the Cowork role's capabilities."};
+    pi.on("tool_call", (event, ctx) => {
+      if (!allowed.has(event.toolName) && !options.sessionTools?.(ctx).includes(event.toolName)) return {block: true, reason: "This tool is outside the Cowork role's capabilities."};
     });
   }
   const tools = [
