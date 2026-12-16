@@ -348,3 +348,16 @@ test('download confirmation uses a flag and never asks a child',async()=>{
   dialogs.get(events[0].id).resolve(true);
   assert.equal(await confirmed,true);
 });
+
+test('an over-budget home prevents direct and batched download prompts',async()=>{
+  const ctl=createUmekoControl({emit:()=>assert.fail('unexpected operation')});
+  let tool;
+  ctl.extension({registerTool:t=>{if(t.name==='umeko_desktop')tool=t;},registerCommand(){},getActiveTools:()=>[]},
+    {checkDataDownload:async()=> 'path_too_long'});
+  const child={operation:'localCapabilities.download',arguments:{id:'data-qa'}};
+  for (const call of [child,{operation:'batch',arguments:{operations:[child]}}]) {
+    const result=await tool.execute('id',call,new AbortController().signal,undefined,
+      {hasUI:true,ui:{confirm:async()=>assert.fail('unexpected confirmation')}});
+    assert.equal(JSON.parse(result.content[0].text).reason,'path_too_long');
+  }
+});

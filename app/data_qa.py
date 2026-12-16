@@ -115,7 +115,7 @@ class DataQA:
     def active(self, record):
         return SUPPORTED and self.cowork.profiles.get(record.cowork, {}).get('typeId') == 'data'
 
-    def enable(self, record, generation):
+    def enable(self, record, generation, *, check_only=False):
         if not SUPPORTED:
             return {'reason': 'unsupported_platform'}
         if self.b.store.data['agent'].get('safeMode'):
@@ -125,6 +125,14 @@ class DataQA:
                 or self.b.store.data['sessionMeta'].get(record.id, {}).get('pluginSession')
                 or (record.cowork and not self.cowork.allows_desktop_control(record))):
             return {'reason': 'disabled'}
+        try:
+            reason = self.path_problem(record)
+        except (ValueError, OSError, RuntimeError):
+            return {'reason': 'unavailable'}
+        if reason:
+            return {'reason': reason}
+        if check_only:
+            return {'available': True}
         if getattr(record, 'data_lease', None):
             return {'reason': 'busy'}
         if not record.provider or not record.model:

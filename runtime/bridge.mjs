@@ -269,6 +269,26 @@ function dataRegistrationExtension(pi) {
 }
 const dataOwners = new Map();
 
+async function checkDataDownload(signal) {
+  signal?.throwIfAborted();
+  const id = crypto.randomUUID();
+  const {promise, resolve} = Promise.withResolvers();
+  const cancel = () => resolve("unavailable");
+  const timer = setTimeout(cancel, 90000);
+  try {
+    signal?.addEventListener("abort", cancel, {once:true});
+    dataRequests.set(id, input => resolve(input.available === true ? null :
+      ["path_too_long", "unsupported_platform", "safe_mode", "disabled"].includes(input.reason)
+        ? input.reason : "unavailable"));
+    emit({type:"data_qa_request", id, checkOnly:true});
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    dataRequests.delete(id);
+  }
+}
+
 async function enableDataQa(ctx, signal) {
   const sessionId = ctx.sessionManager.getSessionId();
   const pi = dataOwners.get(sessionId);
@@ -292,7 +312,7 @@ async function enableDataQa(ctx, signal) {
     signal?.addEventListener("abort", cancel, {once:true});
     dataRequests.set(id, input => {
       if (!input.descriptor) {
-        if (["unsupported_platform","missing_components","safe_mode","no_model","busy","disabled"].includes(input.reason))
+        if (["path_too_long","unsupported_platform","missing_components","safe_mode","no_model","busy","disabled"].includes(input.reason))
           reason = input.reason;
         return cancel();
       }
@@ -1501,7 +1521,7 @@ async function init(input) {
           { name: "generation", builtin: true, replaceable: false, factory: generationExtension },
           { name: "data-qa", hidden: true, replaceable: false, factory: dataRegistrationExtension },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
-            umekoControl.extension(pi, { enableDataQa, pluginSession: !!input.pluginSessionPolicy, runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
+            umekoControl.extension(pi, { enableDataQa, checkDataDownload, pluginSession: !!input.pluginSessionPolicy, runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
               manageSelf: (args, signal) => manageCoordinator({Pi, input, session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});

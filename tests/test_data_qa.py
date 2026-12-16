@@ -571,6 +571,7 @@ class ActivationRegressions(unittest.TestCase):
             qa,r=self.make_session(td)
             qa.manager.paths.side_effect=None
             qa.manager.paths.return_value={}
+            qa.manager._request.return_value={'engine':'rubik.exe','weights':'weights'}
             self.assertEqual(qa.enable(r,'a')['reason'],'missing_components')
             qa.manager.perform.assert_not_called()
             self.assertFalse(qa.b.store.data['sessionMeta'])
@@ -631,3 +632,16 @@ class ActivationRegressions(unittest.TestCase):
         PiControllerMixin._handle_pi_event(b,r,dict(type='ui_request',id='b',dataQaDownload=True,subagent=True))
         self.assertIsNone(r.data_download_grant)
         self.assertEqual(r.approval,{})
+
+    def test_legacy_long_home_refused_before_download_or_descriptor(self):
+        with tempfile.TemporaryDirectory() as td, patch('app.data_qa.SUPPORTED',True):
+            qa,r=self.make_session(td)
+            old='c'*32
+            qa.b.store.data['sessionMeta'][r.id]={'dataQaId':old}
+            qa.cowork.root=Path(td)/('x'*(80-len(str(Path(td)))-1))
+            for installed in (False,True):
+                qa.manager.paths.side_effect=None
+                qa.manager.paths.return_value={'engine':'rubik.exe','weights':'weights'} if installed else {}
+                self.assertEqual(qa.enable(r,'gen'),{'reason':'path_too_long'})
+                self.assertEqual(qa.b.store.data['sessionMeta'][r.id]['dataQaId'],old)
+                qa.manager.perform.assert_not_called()

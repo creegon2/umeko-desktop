@@ -89,7 +89,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
         });
       }
     },
-    extension(pi, { enableDataQa, pluginSession = false, runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
+    extension(pi, { enableDataQa, checkDataDownload, pluginSession = false, runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
       const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
       const optionalText = maxLength => Type.Optional(Type.String({maxLength}));
       pi.registerTool({
@@ -199,6 +199,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
             return { content: [{ type: 'text', text: 'The user did not approve reducing Windows sandbox protection.' }], isError: true };
           }
           if (download) {
+            const reason = !pluginSession && ctx?.hasUI && await checkDataDownload?.(signal);
+            if (reason) return {content:[{type:'text',text:JSON.stringify({ok:false,status:'denied',reason})}], isError:true};
+            signal?.throwIfAborted();
             if (pluginSession || !ctx?.hasUI || !(await ctx.ui.confirm('下载问数组件？', '问数需要的引擎和向量模型将通过「本地能力管理」下载。下载完成后，这个对话就能用问数处理表格。', {dataQaDownload:true})))
               return {content:[{type:'text',text:JSON.stringify({ok:false,status:'denied',reason:'confirmation_required'})}], isError:true};
             signal?.throwIfAborted();
