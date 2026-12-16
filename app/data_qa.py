@@ -1,5 +1,8 @@
 """Host bindings for the Windows data card and its per-conversation MCP lease."""
+import os
 import re
+import shutil
+import stat
 import sys
 import sysconfig
 from pathlib import Path
@@ -12,7 +15,7 @@ from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 SUPPORTED = sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'
 # measured by the engine side, 2026-12-16; the bridge's START_ERROR is the final guard
 HOME_LIMIT, ENGINE_LIMIT, WEIGHTS_LIMIT, EXPORT_LIMIT = 104, 157, 244, 200
-HB_HOME_LIMIT = 97
+HB_HOME_LIMIT = 94
 ASSETS = ('data-qa-engine', 'data-qa-bge-base-zh')
 TOOLS = tuple('mcp__data_qa__' + name for name in ('add_data_file', 'data_status', 'list_data', 'ask'))
 PROMPT = """Act as a data specialist. For table lookups, totals, filters and detail exports, proactively use the built-in data_qa tools. Submit every attached table by absolute path
@@ -45,6 +48,29 @@ def learning_status(record, event):
         pending.add(name)
         record.data_latest = name
     record.data_learning = pending
+
+
+def remove_deleted_homes(root, homes, deleted):
+    # Snapshot metadata before deletion, then act only on successful deletions.
+    def writable_retry(function, path, error):
+        if not isinstance(error, PermissionError) or function not in (os.unlink, os.rmdir):
+            raise error
+        if os.name == 'nt':
+            os.chmod(path, stat.S_IWRITE)
+        else:
+            os.chmod(Path(path).parent, stat.S_IRWXU)
+        function(path)
+
+    retained = {key for sid, key in homes.items() if sid not in deleted}
+    for sid in deleted:
+        key = homes.get(sid)
+        if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{12}(?:[0-9a-f]{20})?', key):
+            continue
+        folder = root / key
+        if key in retained or not folder.exists() or folder.is_symlink() or folder.is_junction():
+            continue
+        if folder.resolve().parent == root.resolve():
+            shutil.rmtree(folder, onexc=writable_retry)
 
 
 def release(record):
@@ -106,7 +132,7 @@ class DataQA:
         meta = self.b.store.data.get('sessionMeta', {}).get(
             getattr(record, 'id', '') or 'pending-' + record.key, {})
         key = meta.get('dataQaId')
-        if overview or not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{32}', key):
+        if overview or not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{12}(?:[0-9a-f]{20})?', key):
             key = '0' * 12
         if not path_fits(root / key, HOME_LIMIT) or not path_fits(root / 'hb', HB_HOME_LIMIT):
             return 'path_too_long'

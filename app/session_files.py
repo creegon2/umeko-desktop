@@ -325,6 +325,9 @@ class SessionFiles(QObject):
         b._subagents.forget(records)
         b._side_chat.forget(records)
         for record in records: b._pool.retire(record)
+        homes = {sid: meta['dataQaId'] for sid, meta in b.store.data['sessionMeta'].items()
+                 if isinstance(meta, dict) and isinstance(meta.get('dataQaId'), str)}
+        private = b.cowork.root / 'data-private' if homes else None
         payload = {'operation': 'delete', 'profile': str(b.store.directory), 'sessions': sessions}
         if cowork_id:
             payload['cowork'] = cowork_id
@@ -346,6 +349,12 @@ class SessionFiles(QObject):
                     b.transcripts.discard(session['file'])
                     side_chat_file(session['file']).unlink(missing_ok=True)
             result = self._execute(payload)
+            if private is not None:
+                from .data_qa import remove_deleted_homes
+                try:
+                    remove_deleted_homes(private, homes, {row['id'] for row in result['deleted']})
+                except OSError:
+                    result['errors'].append({'error': '会话未能完全删除'})
             if (b.store.directory/'tasks.sqlite3').is_file():
                 from .task_records import TaskStore
                 TaskStore(b.store.directory/'tasks.sqlite3').erase_sessions({row['id'] for row in result['deleted']})

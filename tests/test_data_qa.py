@@ -525,3 +525,23 @@ class TicketRegressions(unittest.TestCase):
                 self.assertEqual(qa.path_problem(r),'path_too_long')
             retire_idle(pool)
             self.assertEqual(marker.read_bytes(),b'fixture')
+
+    def test_readonly_cleanup_preserves_shared_home_and_survivors(self):
+        from app import data_qa
+        import stat
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/'data-private'
+            keys=['a'*12,'b'*32,'hb','c'*12]
+            for key in keys:
+                (root/key/'nested').mkdir(parents=True)
+                (root/key/'nested'/'module').write_text('fixture')
+            folder=root/keys[0]/'nested'
+            (folder/'module').chmod(stat.S_IREAD)
+            folder.chmod(stat.S_IREAD|stat.S_IEXEC)
+            try:
+                data_qa.remove_deleted_homes(root,dict(enumerate(keys)),{0,1,2})
+                self.assertEqual(sorted(p.name for p in root.iterdir()),sorted(keys[2:]))
+            finally:
+                if folder.exists():
+                    folder.chmod(stat.S_IRWXU)
+                    (folder/'module').chmod(stat.S_IWRITE)
