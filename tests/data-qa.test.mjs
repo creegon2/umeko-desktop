@@ -208,9 +208,11 @@ test('session-owned registration survives refresh, fails closed on mismatch and 
     const config={cowork:{}},sideWorker=false,desktopBlockedTools=()=>[],blockedToolNames=()=>[],
     inactiveCoworkDelegation=()=>[],coworkToolNames=()=>['read'],ANALYZE_IMAGE='image',
     mcpEntries=[],mcpTools=new Map(),toolSelection=()=>true;
+    ${code.slice(code.indexOf('const dataSecrets ='),code.indexOf('let mcpEntries ='))}
+    ${code.slice(code.indexOf('function dataProgressTool('),code.indexOf('async function prepareCoworkCommand('))}
     ${source}
     ${expose}
-    return {dataOwners,dataRequests,enableDataQa,dataRegistrations,resolveDesktopEntry,exposeNativeTools,resetDataRegistration,dataNames};
+    return {trackMcpTools,dataOwners,dataRequests,enableDataQa,dataRegistrations,resolveDesktopEntry,exposeNativeTools,resetDataRegistration,dataNames};
   `)(createMcpToolName,{session},dataQaEntry,e=>events.push(e));
   state.dataOwners.set('a',pi);
   const start=signal=>{
@@ -232,11 +234,22 @@ test('session-owned registration survives refresh, fails closed on mismatch and 
   assert.throws(()=>state.resolveDesktopEntry(marker,'a'));
   const next=start(new AbortController().signal);
   const row=Array.from(state.dataRegistrations.values())[0];
-  row.finish(true);
+  const registered=[];
+  pi.getAllTools=()=>registered;
+  pi.registerTool=tool=>registered.push(tool);
+  const register=state.trackMcpTools(api=>api)(pi);
+  for(const name of state.dataNames){
+    assert.equal(row.ready,false);
+    register.registerTool({name,exposure:'direct',namespace:{aliases:['data-qa']}});
+  }
   assert.equal((await next).ok,true);
   state.exposeNativeTools(session);
   assert.deepEqual(active,['read',...state.dataNames]);
   state.resetDataRegistration(row.id);
+  const failed=start(new AbortController().signal);
+  state.resolveDesktopEntry(marker,'a').onUnavailable();
+  assert.equal((await failed).reason,'unavailable');
+  assert.equal(state.dataRegistrations.size,0);
   state.exposeNativeTools(session);
   assert.deepEqual(active,['read']);
 });
@@ -317,4 +330,21 @@ test('ask progress renews 300s idle limit and abort cancels just that request',a
   t.mock.timers.tick(timeoutMs);
   await assert.rejects(silent,/timed out/i);
   await client.close();
+});
+
+test('download confirmation uses a flag and never asks a child',async()=>{
+  const code=readFileSync(new URL('../runtime/bridge.mjs',import.meta.url),'utf8');
+  const events=[],dialogs=new Map();
+  const actions=Function('emit','dialogs',
+    code.slice(code.indexOf('function ask(subagent'),code.indexOf('function clearDialogs('))+
+    code.slice(code.indexOf('const dialogActions ='),code.indexOf('const ui = {'))+'return dialogActions;'
+  )(e=>events.push(e),dialogs);
+  const opts={dataQaDownload:true};
+  const answer=actions(true).confirm('any','details',opts);
+  assert.equal(events.length,0);
+  assert.equal(await answer,false);
+  const confirmed=actions(false).confirm('any','details',opts);
+  assert.equal(events[0].dataQaDownload,true);
+  dialogs.get(events[0].id).resolve(true);
+  assert.equal(await confirmed,true);
 });

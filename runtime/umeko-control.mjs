@@ -21,7 +21,7 @@ export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
   topics:{'data-qa':'data-qa.md','local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'For spreadsheet lookups, totals, filtering or exports, read help topic data-qa and enable installed tools in this chat with dataQa.enable. ' + 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'For questions about .xlsx or .csv tables (lookups, totals, filters, detail exports), read help topic data-qa, then call dataQa.enable to turn on the data tools in this chat. ' + 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
   getBoundWidgetTools = () => [],
@@ -193,15 +193,15 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           }
           const download = operations.some(item => item?.operation === 'localCapabilities.download' &&
             ['data-qa','data-qa-engine','data-qa-bge-base-zh'].includes(item.arguments?.id));
-          if (download) {
-            if (pluginSession || !ctx?.hasUI || !(await ctx.ui.confirm('data.confirm.title', 'data.confirm.detail')))
-              return {content:[{type:'text',text:JSON.stringify({ok:false,status:'denied',reason:'confirmation_required'})}], isError:true};
-            signal?.throwIfAborted();
-          }
           const weakening = current?.enabled && operations.some(item => item?.operation === 'settings.setWindowsSandbox' &&
             (item.arguments?.enabled === false || (!current.allowNetwork && item.arguments?.allowNetwork === true)));
           if (weakening && !(await ctx?.ui?.confirm('Change Windows sandbox protection?', 'This change would allow future Agent commands to run with fewer restrictions.'))) {
             return { content: [{ type: 'text', text: 'The user did not approve reducing Windows sandbox protection.' }], isError: true };
+          }
+          if (download) {
+            if (pluginSession || !ctx?.hasUI || !(await ctx.ui.confirm('下载问数组件？', '问数需要的引擎和向量模型将通过「本地能力管理」下载。下载完成后，这个对话就能用问数处理表格。', {dataQaDownload:true})))
+              return {content:[{type:'text',text:JSON.stringify({ok:false,status:'denied',reason:'confirmation_required'})}], isError:true};
+            signal?.throwIfAborted();
           }
           let result;
           if (params.operation === 'dataQa.enable') {

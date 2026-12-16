@@ -2242,8 +2242,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(bool)
     def respondApproval(self, allowed):
         value = allowed if self._view.approval.get("method") == "confirm" else None
-        if self._view.approval.get('dataQaDownload'):
-            self._view.data_download_grant = self._view.approval.get('id') if value else None
+        self._view.data_download_grant = (self._view.approval.get('id')
+                                          if value and self._view.approval.get('dataQaDownload') else None)
         host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
         service = getattr(host, '_sessions', None)
         if service and service.desktop_answer(self._view, self._view.approval.get('id'), value):
@@ -3092,7 +3092,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record.context_usage = {}
             record.model, record.provider = model, provider
             record.pending_selection = None
-            if changes_group and record.process and not dynamic_data:
+            if changes_group and record.process:
                 record.stale = True
             if changes_group and record.id:
                 self._index_record(record)

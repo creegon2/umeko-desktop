@@ -219,7 +219,8 @@ class DataQA:
                 record.data_requested = True
             return True
         except (ValueError, RuntimeError, OSError) as error:
-            self.b.toast.emit(str(error))
+            if automatic:
+                self.b.toast.emit(str(error))
             return False
 
     def resume_blocked(self, record):

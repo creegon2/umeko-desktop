@@ -542,7 +542,7 @@ class PiControllerMixin:
             model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
         data = getattr(self._cowork, 'data_qa', None)
-        if data and getattr(record, 'data_generation', None):
+        if data and record.phase != 'running' and getattr(record, 'data_generation', None):
             data.before_turn(record, provider, model)
         if data and data.active(record):
             if not data.guard(record, attachments, provider, model, text):
@@ -1136,6 +1136,7 @@ class PiControllerMixin:
                 if visible:
                     self.approvalChanged.emit()
         elif kind == "ui_request":
+            record.data_download_grant = None
             if event.get('dataQaDownload') and (event.get('subagent') or
                     self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession')):
                 self._write_pi({'type':'ui_response','id':event.get('id'),'value':False}, record)

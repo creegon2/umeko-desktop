@@ -502,3 +502,47 @@ class ActivationRegressions(unittest.TestCase):
                 self.assertTrue(UmekoControl.execute(control,call,r)['ok'])
                 self.assertFalse(UmekoControl.execute(control,call,r)['ok'])
             self.assertEqual(control._dispatch.call_count,2)
+
+    def test_group_switch_restarts_dynamic_in_both_directions(self):
+        from app.controller import Controller
+        from app.model_groups import GROUP_PROVIDER
+        for source,target in [(('one','alias'),(GROUP_PROVIDER,GROUP_MODEL)),
+                              ((GROUP_PROVIDER,GROUP_MODEL),('one','alias'))]:
+            r=NS(model=source[1],provider=source[0],busy=False,subagents_active=False,
+                 data_generation='active',process=object(),id='chat',stale=False)
+            b=Mock(_view=r,modelGroupSelected=source[0]==GROUP_PROVIDER,modelGroupReady=True)
+            Controller.selectModel(b,*target)
+            self.assertTrue(r.stale)
+            b._cowork.data_qa.reset.assert_called_once_with(r)
+
+    def test_progress_tracks_only_the_requesting_view(self):
+        from app.cowork import Cowork
+        a,b=NS(key='a',cowork=''),NS(key='b',cowork='')
+        job={'assetSelector':'data-qa','assetCaller':'a','status':'queued'}
+        host=NS(_view=a,_umeko_control=NS(jobs={'asset':job}))
+        cow=NS(b=host,active=False,activeRole='',_empty_view=None,changed=Mock())
+        for old,new,expected in [(a,b,''),(b,a,'queued')]:
+            host._view=new
+            Cowork.view_changed(cow,old)
+            cow.changed.emit.assert_called_once()
+            cow.changed.emit.reset_mock()
+            self.assertEqual(Cowork.dataDownloadState.fget(cow),expected)
+
+    def test_guard_failure_is_structured_only(self):
+        with tempfile.TemporaryDirectory() as td, patch('app.data_qa.SUPPORTED',True):
+            qa,r=self.make_session(td)
+            qa.manager._request.side_effect=ValueError('invalid')
+            self.assertEqual(qa.enable(r,'one'),{'reason':'disabled'})
+            qa.b.toast.emit.assert_not_called()
+
+    def test_unrelated_refusal_and_new_request_discard_download_grant(self):
+        from app.controller import Controller
+        from app.controller_runtime import PiControllerMixin
+        r=NS(messages=[],approval={'id':'b','method':'confirm'},data_download_grant='a')
+        b=Mock(_view=r,_closing=False,_desktop_plugins=None)
+        Controller.respondApproval(b,False)
+        self.assertIsNone(r.data_download_grant)
+        r.data_download_grant='a'
+        PiControllerMixin._handle_pi_event(b,r,dict(type='ui_request',id='b',dataQaDownload=True,subagent=True))
+        self.assertIsNone(r.data_download_grant)
+        self.assertEqual(r.approval,{})

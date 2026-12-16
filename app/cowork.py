@@ -747,7 +747,12 @@ class Cowork(QObject):
         was_active = bool(previous.cowork) or previous is self._empty_view
         if self.active and not was_active:
             self._standard_view = previous
-        if was_active != self.active or previous.cowork != self.activeRole:
+        control = getattr(self.b, '_umeko_control', None)
+        transferring = any(job.get('assetSelector') in data_qa.SELECTORS
+                           and job.get('status') in ('running', 'queued')
+                           and job.get('assetCaller') in (previous.key, self.b._view.key)
+                           for job in getattr(control, 'jobs', {}).values())
+        if was_active != self.active or previous.cowork != self.activeRole or transferring:
             self.changed.emit()
         # Controller._activate emits chatChanged immediately afterwards.
         # Its sidebar slot rebuilds the destination once, including on Home.

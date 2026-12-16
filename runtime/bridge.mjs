@@ -298,7 +298,8 @@ async function enableDataQa(ctx, signal) {
       }
       if (signal?.aborted || dataOwners.get(sessionId) !== pi) return cancel();
       try {
-        const entry = dataQaEntry(input.descriptor);
+        const entry = rememberData(dataQaEntry(input.descriptor));
+        entry.onUnavailable = cancel;
         const tools = dataNames.filter(name => !blockedToolNames(config.blockedTools).includes(name) &&
           toolSelection(config.piCapabilities, {name,owner:"mcp:data-qa"}));
         if (!tools.length) return cancel();
@@ -688,11 +689,12 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix) {
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, dataQaDownload = false) {
+  if (subagent && dataQaDownload) return Promise.resolve(false);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
-    if (method === "confirm" && title === "data.confirm.title" && !subagent)
+    if (method === "confirm" && dataQaDownload)
       event.dataQaDownload = true;
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
@@ -723,7 +725,8 @@ function canonicalPath(path) {
 }
 const dialogActions = subagent => ({
   select: (title, options) => ask(subagent, "select", title, "", options),
-  confirm: async (title, detail) => (await ask(subagent, "confirm", title, detail)) === true,
+  confirm: async (title, detail, opts) => (await ask(subagent, "confirm", title, detail, [],
+    undefined, undefined, opts?.dataQaDownload === true)) === true,
   confirmDangerous: async (title, detail, category) => (await ask(subagent, "confirm", title, detail, [], category)) === true,
   confirmCommand: (title, detail, prefix) => ask(subagent, "confirm", title, detail, [], undefined, prefix),
   input: (title, placeholder) => ask(subagent, "input", title, placeholder),
@@ -733,6 +736,7 @@ const ui = {
   ...dialogActions(false),
   notify: (message, level) => {
     const output = commandOutput.getStore();
+    message = safeNotice(message);
     if (dataRegistrations.size || capturingMcp)
       message = redactMcpDiagnostic(message, dataDiagnostics(mcpEntries));
     if (output) output.push({ message, level });

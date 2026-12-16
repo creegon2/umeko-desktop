@@ -42,7 +42,7 @@ Item {
             readonly property var transfer: parent.transfer
             text: {
                 if (!visible || !transfer) return ""
-                if ((parent.dataQueued || parent.requested === "queued") && !parent.dataIds.includes(transfer.active)) return I18n.t("data.queued")
+                if ((parent.dataQueued || parent.requested === "queued") && !parent.dataIds.includes(transfer.active)) return I18n.t("正在排队，前面的下载完成后开始准备问数组件。")
                 const members = Object.values(transfer.progress || {})
                     const total = members.reduce((n,x) => n + Number(x.total || 0), 0)
                     const done = members.reduce((n,x) => n + Number(x.bytes || 0), 0)

@@ -1,8 +1,7 @@
 .pragma library
 var strings = {
-  "data.confirm.title": "data.confirm.title.en",
-  "data.confirm.detail": "data.confirm.detail.en",
-  "data.confirm.button": "data.confirm.button.en",
+  "下载问数组件？": "Download Data Q&A components?",
+  "问数需要的引擎和向量模型将通过「本地能力管理」下载。下载完成后，这个对话就能用问数处理表格。": "The engine and embedding model that Data Q&A needs will be downloaded through the Local capability manager. When the download finishes, this conversation can use Data Q&A on your tables.",
   "正在排队，前面的下载完成后开始准备问数组件。": "Queued. Data Q&A components will start downloading when the current download finishes.",
   "后台任务还在运行，结束后会自动发送这条消息。": "A background task is still running. This message will be sent when it finishes.",
   "问数": "Data Q&A",

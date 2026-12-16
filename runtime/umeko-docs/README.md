@@ -20,12 +20,13 @@ umeko-desk 的临时文件存放在当前项目的 `./.umeko` 目录下。聊天
 - [Umeko CLI 与 ACP：打包版 PATH 配置、终端续聊和编辑器接入](cli-acp.md)
 - [在远程环境运行命令与传输文件](remote-environments.md)
 - [Pi 扩展、Skills 与 MCP](extensions.md)
+- [问数：查询、汇总和导出 Excel 或 CSV 表格](data-qa.md)
 - [API 代理、访问密钥和更新](server-updates.md)
 - [全部操作及参数](operations.md)
 
 ## Generation（多模态与语音输入）
 
-引擎和权重通过 [本地能力管理](local-capabilities.md) [docs.data-qa.link](data-qa.md) 按能力包查看和下载。用 `localCapabilities.list` 获取当前设备上的可用能力。
+引擎和权重通过 [本地能力管理](local-capabilities.md) 按能力包查看和下载。用 `localCapabilities.list` 获取当前设备上的可用能力。
 
 用 `{"operation":"help","arguments":{"topic":"generation"}}` 读取 [Generation 配置指南](generation-providers.md)，查找 `image_gen`、`voice_gen`、`video_gen`、`audio_recognition` 的配置方法，以及 HAIDASS ASR 的本地语音输入部署流程。用 `generation.get` 核对当前选择。辅助图像理解使用 [`analyze_image`](auxiliary-vision.md)。
 

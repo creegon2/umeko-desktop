@@ -112,6 +112,11 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
         return connectionPool.acquire({
           ...options, projectTrusted, transportEntry, sessionId,
           sandboxIndependent: trustedDataConfigs.has(transportEntry.config),
+          onChange(connection) {
+            if (['failed', 'disconnected', 'closed'].includes(connection.state))
+              transportEntry.onUnavailable?.();
+            options.onChange?.(connection);
+          },
           createTransport: (_server, work, auth) => deferredTransport(transportEntry, work, auth),
         }, create);
       },
