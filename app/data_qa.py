@@ -27,7 +27,21 @@ def configure(defaults):
     return {'data': defaults['data'], **defaults}
 
 
+def learning_status(record, event):
+    if not getattr(record, 'data_lease', None):
+        return
+    pending = getattr(record, 'data_learning', set())
+    name = event.get('file') or getattr(record, 'data_latest', '')
+    if event.get('state') in ('ready', 'failed'):
+        pending.discard(name)
+    elif event.get('state') in ('received', 'reading', 'learning', 'rebuilding', 'resuming'):
+        pending.add(name)
+        record.data_latest = name
+    record.data_learning = pending
+
+
 def release(record):
+    record.data_learning = set()
     lease = getattr(record, 'data_lease', None)
     if lease:
         server, session, _ = lease
@@ -42,7 +56,7 @@ def data_records(pool):
 
 
 def data_busy(records):
-    return any(r.busy or getattr(r, 'subagents_active', False) or getattr(r, 'background_jobs_active', False)
+    return any(r.busy or getattr(r, "data_learning", None) or getattr(r, 'subagents_active', False) or getattr(r, 'background_jobs_active', False)
                for r in records)
 
 
@@ -71,7 +85,7 @@ class DataQA:
     def renew_running(self):
         for record in data_records(self.b._pool):
             lease = getattr(record, 'data_lease', None)
-            if lease and data_busy([record]) and not getattr(record, 'cancelled', False):
+            if lease and data_busy([record]):
                 lease[0].data_grants.renew(lease[1], lease[2])
 
     def active(self, record):
@@ -120,6 +134,7 @@ class DataQA:
                 self.manager.perform('download', 'data-qa')
                 return False
             if intent is not None:
+                record.data_blocked = None
                 self.waiting.pop(record.key, None)
                 lease = getattr(record, 'data_lease', None)
                 if lease and (not lease[0].data_grants.renew(lease[1], lease[2]) or
@@ -129,7 +144,8 @@ class DataQA:
                     record.stale = True
                 if record.process and record.stale and not getattr(record, 'data_lease', None):
                     if getattr(record, 'background_jobs_active', False) or getattr(record, 'subagents_active', False):
-                        raise ValueError('data.busy')
+                        record.data_blocked = (intent, tuple(item['path'] for item in files))
+                        raise ValueError('后台任务还在运行，结束后会自动发送这条消息。')
                     if record.busy:
                         return False
                 record.data_requested = True
@@ -137,6 +153,23 @@ class DataQA:
         except (ValueError, RuntimeError, OSError) as error:
             self.b.toast.emit(str(error))
             return False
+
+    def resume_blocked(self, record):
+        pending = getattr(record, 'data_blocked', None)
+        if not pending or data_busy([record]) or record is not self.b._view:
+            return
+
+        def deliver():
+            if (self.b._closing or record is not self.b._view or data_busy([record])
+                    or record.data_blocked is not pending):
+                return
+            record.data_blocked = None
+            text, files = pending
+            if (self.active(record) and record.draft.strip() == text
+                    and tuple(item['path'] for item in record.attachments) == files):
+                self.b.send(text)
+
+        QTimer.singleShot(0, deliver)
 
     def dropped(self, record):
         overview = (SUPPORTED and self.cowork.active and not self.cowork.activeRole

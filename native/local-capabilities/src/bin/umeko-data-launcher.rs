@@ -35,7 +35,8 @@ fn main() -> anyhow::Result<()> {
     let home = PathBuf::from(env::var_os("RUBIK_HOME").unwrap());
     let exports = PathBuf::from(env::var_os("RUBIK_EXPORT_DIR").unwrap());
     anyhow::ensure!(exe.is_absolute() && home.is_absolute() && exports.is_absolute());
-    std::fs::create_dir_all(&exports)?;
+    // The daemon can stage exports in its home until publication.
+    let _ = std::fs::create_dir_all(&exports);
     std::fs::create_dir_all(&home)?;
     // Pi may start a replacement while the previous transport is retiring.
     // Serialize this one home, never unrelated conversations.
@@ -246,15 +247,24 @@ fn publish_once(
         Value::Object(fields) => {
             if let Some(Value::String(path)) = fields.get_mut("csv") {
                 let src = std::path::Path::new(path);
-                if src
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
-                    && let Ok(src) = src.canonicalize()
-                    && let Some(parent) = src.parent()
-                    && parent
-                        .as_os_str()
-                        .eq_ignore_ascii_case(home.canonicalize()?.as_os_str())
-                {
+                if !path.is_empty() {
+                    anyhow::ensure!(
+                        src.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+                    );
+                    let src = src.canonicalize()?;
+                    let root = home.canonicalize()?;
+                    if !src
+                        .ancestors()
+                        .any(|dir| dir.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
+                    {
+                        anyhow::ensure!(src.parent().is_some_and(|dir| {
+                            exports.canonicalize().is_ok_and(|dest| {
+                                dir.as_os_str().eq_ignore_ascii_case(dest.as_os_str())
+                            })
+                        }));
+                        return Ok(());
+                    }
                     let dest = exports.join(src.file_name().unwrap());
                     if copied.insert(src.clone()) {
                         std::fs::create_dir_all(exports)?;
@@ -344,5 +354,20 @@ fn refuses_other_conversations_and_allows_workspace_import() -> anyhow::Result<(
             blocked
         );
     }
+    Ok(())
+}
+
+#[test]
+fn publishes_daemon_fallback_and_fails_closed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let src = dir.path().join("exports/run.csv");
+    std::fs::create_dir_all(src.parent().unwrap())?;
+    std::fs::write(&src, "n\n1")?;
+    let mut data = serde_json::json!({"csv":src});
+    publish(&mut data, dir.path(), out.path())?;
+    assert_eq!(data["csv"], out.path().join("run.csv").to_str().unwrap());
+    let mut missing = serde_json::json!({"csv":dir.path().join("exports/missing.csv")});
+    assert!(publish(&mut missing, dir.path(), out.path()).is_err());
     Ok(())
 }

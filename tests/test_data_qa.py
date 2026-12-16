@@ -239,6 +239,15 @@ class DataQA(unittest.TestCase):
         check = subprocess.run(['git','grep','-l','-F',marker,'--','.'],cwd=ROOT,
                                capture_output=True, text=True, encoding='utf8')
         self.assertEqual(check.returncode, 1, check.stdout or check.stderr)
+
+        slots = [r'data\.(queued|busy|confirm\.(title|detail|button))', r'docs\.data-qa(\.(link|consent))?']
+        for pattern, path in [(r'(^|[^[:alnum:]_])(' + '|'.join(slots) + r')([^[:alnum:]_]|$)', '.'),
+                              (r'\.en"', 'app/qml/english.js')]:
+            scan = subprocess.run(['git','grep','-n','-E',pattern,'--',path],cwd=ROOT,
+                                  capture_output=True,text=True,encoding='utf8')
+            self.assertEqual(scan.returncode, 1, scan.stdout or scan.stderr)
+
+
 class ReviewRegressions(unittest.TestCase):
     def test_upgrade_saved_category(self):
         from app import data_qa
@@ -368,3 +377,67 @@ class TicketRegressions(unittest.TestCase):
         rec=NS(key='a',busy=False,stale=True,process=object(),background_jobs_active=True)
         self.assertFalse(qa.guard(rec,[],'a','model','draft'))
         b.toast.emit.assert_called_once()
+
+    def test_blocked_message_is_sent_once(self):
+        from app.data_qa import DataQA
+        rec=NS(key='one',busy=False,process=object(),stale=True,background_jobs_active=True,
+               subagents_active=False,draft='question',attachments=[])
+        backend=NS(_view=rec,_closing=False,store=NS(data={'agent':{}}),gateway=Mock(),
+                   localCapabilities=Mock(),toast=Mock(),send=Mock())
+        qa=DataQA(NS(b=backend))
+        qa.active=lambda r: True
+        qa.paths=lambda r: ('id',Path('home'),Path('exports'))
+        with patch('app.data_qa.QTimer.singleShot',side_effect=lambda _,fn:fn()):
+            self.assertFalse(qa.guard(rec,[],'provider','model',rec.draft))
+            qa.resume_blocked(rec)
+            backend.send.assert_not_called()
+            rec.background_jobs_active=False
+            qa.resume_blocked(rec)
+            qa.resume_blocked(rec)
+            backend.send.assert_called_once_with('question')
+
+    def test_running_input_uses_active_pair(self):
+        from app.controller_runtime import PiControllerMixin
+        for steer in (True,False):
+            rec=NS(attachments=[],phase='running',busy=True,workspace='here',model='current',
+                   provider='first',data_generation='gen',task_attempt=None,reasoning_effort=None)
+            qa=Mock()
+            qa.guard.return_value=False
+            b=NS(_view=rec,_cowork=NS(active=False,data_qa=qa,image_paths_only=lambda r:False),
+                 desktopPlugins=NS(),_kernel_busy=False,_repair_model_group_selection=Mock(),
+                 store=NS(data=dict(selectedModel='next',selectedProvider='second')))
+            PiControllerMixin._send(b,'input',steering=steer)
+            qa.guard.assert_called_once_with(rec,[],'first','current','input')
+            qa.before_turn.assert_not_called()
+
+    def test_stop_preserves_learning_gateway(self):
+        from app.controller_runtime import PiControllerMixin
+        server=Mock()
+        rec=NS(key='one',phase='running',cancelled=False,data_lease=(server,'key','token'),
+               approval={},messages=[],body_dirty=False)
+        b=Mock()
+        b._view=rec
+        with patch('app.controller_runtime._clear_network_activity',return_value=None), patch('app.controller_runtime.QTimer.singleShot'):
+            PiControllerMixin._stop(b,rec)
+        b._pool.write.assert_called_once_with(rec,{'type':'abort'})
+        server.data_grants.cancel.assert_not_called()
+
+    def test_learning_survives_stop_and_idle_eviction(self):
+        from app.pi_sessions import PiSessionPool
+        from app import data_qa
+        server=Mock()
+        rec=NS(key='one',busy=False,subagents_active=False,background_jobs_active=False,
+               side_running=False,async_compaction_running=False,approval={},cancelled=True,
+               data_lease=(server,'one','token'),process=object())
+        for name in ('a.xlsx','b.xlsx'):
+            data_qa.learning_status(rec,dict(file=name,state='received'))
+        for state in ('reading','learning','rebuilding','resuming'):
+            data_qa.learning_status(rec,dict(file='a.xlsx',state=state))
+            self.assertTrue(PiSessionPool.protected(rec))
+        qa=data_qa.DataQA(NS(b=NS(localCapabilities=Mock(),_pool=NS(records={'one':rec}))))
+        qa.renew_running()
+        server.data_grants.renew.assert_called_once_with('one','token')
+        data_qa.learning_status(rec,dict(file='a.xlsx',state='ready'))
+        self.assertTrue(data_qa.data_busy([rec]))
+        data_qa.learning_status(rec,dict(file='b.xlsx',state='failed'))
+        self.assertFalse(PiSessionPool.protected(rec))

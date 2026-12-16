@@ -159,3 +159,68 @@ test('sandbox refresh reconnects only ordinary local servers', async()=>{
   assert.equal(count,1);
   await foreign.close();
 });
+
+test('data notices remain redacted after unregister',()=>{
+  const code=readFileSync(new URL('../runtime/bridge.mjs',import.meta.url),'utf8');
+  const api=Function(code.slice(code.indexOf('const dataSecrets ='),code.indexOf('let mcpEntries ='))+
+    'return {rememberData,safeNotice}')();
+  const row=api.rememberData(dataQaEntry({env:{RUBIK_HOME:'private-dir',RUBIK_CHAT_KEY:'private-key'}}));
+  delete row.config.env;
+  assert.equal(api.safeNotice('late private-key private-dir'),'late •••• ••••');
+});
+
+test('structured status takes precedence over legacy content',async()=>{
+  const code=readFileSync(new URL('../runtime/bridge.mjs',import.meta.url),'utf8');
+  const events=[];
+  const wrap=Function('emit',code.slice(code.indexOf('function dataProgressTool('),code.indexOf('function trackMcpTools('))+
+    'return dataProgressTool;')(e=>events.push(e));
+  const result={content:[{type:'text',text:'这份数据已经学好了，可以开始提问。'}]};
+  const file={file:'a.csv',state:'resuming',progress:2};
+  const tool=wrap({name:'mcp__data_qa__data_status',execute:async()=>result});
+  await tool.execute('id',{});
+  assert.equal(events.pop().state,'ready');
+  result.structuredContent={structuredContent:{file}};
+  const reply=await tool.execute('id',{});
+  assert.equal(events.pop().state,'resuming');
+  assert.match(reply.content[0].text,/resuming/);
+  result.structuredContent={structuredContent:{file:null,error_code:'source_not_found'}};
+  await tool.execute('id',{});
+  assert.equal(events.length,0);
+});
+
+import {McpClient} from '../runtime/node_modules/@earendil-works/pi-mcp/dist/client.js';
+
+test('ask progress renews 300s idle limit and abort cancels just that request',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const client=new McpClient({name:'test',version:'1'});
+  let receive;
+  const sent=[];
+  await client.connect({
+    start:async()=>{},close:async()=>{},
+    onMessage:fn=>{receive=fn;return ()=>{};},onError:()=>()=>{},onClose:()=>()=>{},
+    async send(msg){
+      sent.push(msg);
+      if(msg.method==='initialize')receive({jsonrpc:'2.0',id:msg.id,result:{
+        protocolVersion:msg.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'test',version:'1'}
+      }});
+    }
+  });
+  const controller=new AbortController();
+  let updates=0;
+  const timeoutMs=dataQaEntry({}).config.timeout*1000;
+  const pending=client.callTool('ask',{}, {timeoutMs,onProgress:()=>updates++,signal:controller.signal});
+  const call=sent.at(-1);
+  for(let n=1;n<=33;n++){
+    t.mock.timers.tick(10000);
+    receive({jsonrpc:'2.0',method:'notifications/progress',params:{progressToken:call.params._meta.progressToken,progress:n}});
+  }
+  assert.equal(updates,33);
+  controller.abort();
+  await assert.rejects(pending);
+  assert.equal(sent.at(-1).method,'notifications/cancelled');
+  assert.equal(sent.at(-1).params.requestId,call.id);
+  const silent=client.callTool('ask',{}, {timeoutMs,onProgress:()=>{}});
+  t.mock.timers.tick(timeoutMs);
+  await assert.rejects(silent,/timed out/i);
+  await client.close();
+});
