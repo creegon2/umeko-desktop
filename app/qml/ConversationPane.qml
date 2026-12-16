@@ -28,7 +28,9 @@ Item {
         anchors.top: parent.top
         anchors.topMargin: 8
         readonly property var transfer: backend.localCapabilities?.downloads
-        visible: pane.current && backend.cowork?.dataQuestionActive && ["data-qa", "data-qa-engine", "data-qa-bge-base-zh"].includes(transfer?.active)
+        readonly property var dataIds: ["data-qa", "data-qa-engine", "data-qa-bge-base-zh"]
+        readonly property bool dataQueued: !!transfer?.queued?.some(id => dataIds.includes(id))
+        visible: pane.current && backend.cowork?.dataQuestionActive && (dataQueued || dataIds.includes(transfer?.active))
         Text {
             id: progressLabel
             anchors.centerIn: parent
@@ -38,6 +40,7 @@ Item {
             readonly property var transfer: parent.transfer
             text: {
                 if (!visible || !transfer) return ""
+                if (parent.dataQueued && !parent.dataIds.includes(transfer.active)) return I18n.t("data.queued")
                 const members = Object.values(transfer.progress || {})
                     const total = members.reduce((n,x) => n + Number(x.total || 0), 0)
                     const done = members.reduce((n,x) => n + Number(x.bytes || 0), 0)

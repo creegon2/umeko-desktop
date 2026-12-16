@@ -791,7 +791,7 @@ class LocalCapabilities(QObject):
 
     @Slot('QVariantList')
     def importDataFiles(self, urls):
-        self._import_files.setdefault('data-qa', []).extend(QUrl(url).toLocalFile() for url in urls)
+        self._import_files['data-qa'] = [QUrl(url).toLocalFile() for url in urls]
         self.perform('import', 'data-qa')
 
     @Slot()

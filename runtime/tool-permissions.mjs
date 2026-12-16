@@ -424,6 +424,8 @@ export function classifyCommand(command,context={}) {
 }
 
 // Children keep the parent's normal policy and UI, never its chat approval.
+import {fileURLToPath} from 'node:url';
+
 function canonicalDataPath(target) {
   try { return fs.realpathSync.native(target); }
   catch (error) {
@@ -436,20 +438,26 @@ function canonicalDataPath(target) {
 // Used before the main agent dispatch and before the shared read-tool fast path.
 export function privateDataBlock(policy, name, input, cwd) {
   const sandbox = policy.windowsSandbox;
-  if (!sandbox?.enabled || !sandbox.denyRead || !input) return;
+  const importing = name === 'mcp__data_qa__add_data_file';
+  if ((!sandbox?.enabled && !importing) || !input) return;
   const denied = {block:true, reason:policy.language === 'zh' ?
     '问数的内部数据目录不能直接访问。' : "Data Q&A's internal data folder can't be accessed directly."};
+  if (!sandbox?.denyRead) return importing ? denied : undefined;
   const base = cwd || policy.cwd || process.cwd();
   try {
     const root = canonicalDataPath(path.resolve(sandbox.denyRead)).toLowerCase();
     const candidates = [input.path,input.file_path,input.directory,input.cwd,input.localPath,input.paths].flat();
+    if (name === 'submit_to_chatbox' && Array.isArray(input.items))
+      candidates.push(...input.items.map(item => item?.path));
     if (name === APPLY_PATCH) {
       for (const [raw, target] of preparePatchPermission(input,base).targets)
         candidates.push(raw,target.absolute,target.canonical);
     }
     for (const value of candidates) {
       if (typeof value !== 'string' || !value) continue;
-      const expanded = value.replace(/^@/,'').replace(/^~(?=[/\\]|$)/,()=>os.homedir());
+      let local = value.trim().replace(/^@/,'').trimStart();
+      if (/^file:/i.test(local)) local = fileURLToPath(local);
+      const expanded = local.replace(/^~(?=[/\\]|$)/,()=>os.homedir());
       const actual = canonicalDataPath(path.resolve(base, expanded)).toLowerCase();
       if (actual === root || actual.startsWith(root + path.sep)) return denied;
     }

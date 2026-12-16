@@ -1276,8 +1276,9 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
-        from .data_qa import release
-        release(record)
+        lease = getattr(record, 'data_lease', None)
+        if lease:
+            lease[0].data_grants.cancel(lease[1])
         data = getattr(getattr(self, '_cowork', None), 'data_qa', None)
         if data:
             data.waiting.pop(record.key, None)

@@ -685,6 +685,7 @@ PidPopup {
             clip: true
             spacing: 8
             header: Column {
+                bottomPadding: 8
                 width: listing.width - 20
                 spacing: 6
                 visible: root.packageId === "data-qa" && !!root.currentPackage

@@ -68,3 +68,28 @@ fn stdin_eof_reaps_tree() -> std::io::Result<()> {
     assert!(launcher.wait()?.success());
     Ok(())
 }
+
+#[test]
+fn child_has_local_bypass() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_umeko-data-launcher"))
+        .arg(std::env::var_os("COMSPEC").unwrap())
+        .env("RUBIK_HOME", root.path().join("state"))
+        .env("RUBIK_EXPORT_DIR", root.path().join("exports"))
+        .env("HTTP_PROXY", "http://127.0.0.1:39989")
+        .env("NO_PROXY", "fixture.invalid")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .creation_flags(0x08000000)
+        .spawn()?;
+    let input = child.stdin.as_mut().unwrap();
+    input.write_all(b"echo RESULT=%NO_PROXY%\r\nexit\r\n")?;
+    let mut bytes = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut bytes)?;
+    let output = String::from_utf8_lossy(&bytes);
+    child.wait()?;
+    for item in ["fixture.invalid", "localhost", "127.0.0.1", "::1"] {
+        assert!(output.contains(item));
+    }
+    Ok(())
+}

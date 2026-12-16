@@ -333,3 +333,38 @@ class ReviewRegressions(unittest.TestCase):
             data_qa.DataQA(cow).dropped(NS(cowork='',attachments=[{'path':'x.csv'}]))
             self.assertFalse(b.store.data['sessionMeta'])
             self.assertEqual(b.localCapabilities._request.call_args.kwargs['path'],str(Path(td)/'data-private'))
+
+class TicketRegressions(unittest.TestCase):
+    def test_live_request_renews_and_stop_does_not_revoke(self):
+        grants=gateway_module.ConversationGrants()
+        with patch('app.gateway.time.monotonic',return_value=0) as clock:
+            token=grants.issue('a','provider','model')
+            clock.return_value=890
+            active=threading.Event()
+            grants.attach('a',token,active)
+            clock.return_value=910
+            self.assertTrue(grants.resolve(token))
+            grants.cancel('a')
+            self.assertTrue(active.is_set())
+            self.assertTrue(grants.renew('a',token))
+            grants.detach('a',active)
+            clock.return_value=1811
+            self.assertFalse(grants.renew('a',token))
+            self.assertIsNone(grants.resolve(token))
+
+    def test_reselection_replaces_queued_import(self):
+        m=NS(busy=True,_download_queue={},_import_files={},downloadsChanged=Mock())
+        m.perform=lambda *args:LocalCapabilities.perform(m,*args)
+        for f in ['mistake','correct']:
+            LocalCapabilities.importDataFiles(m,['file:///D:/'+f])
+        self.assertEqual(len(m._import_files['data-qa']),1)
+        self.assertTrue(m._import_files['data-qa'][0].endswith('correct'))
+
+    def test_stale_with_background_work_keeps_draft(self):
+        from app.data_qa import DataQA
+        b=NS(store=NS(data={'agent':{}}),gateway=Mock(),localCapabilities=Mock(),toast=Mock())
+        qa=DataQA(NS(b=b))
+        qa.paths=Mock(return_value=('x',Path('x'),Path('out')))
+        rec=NS(key='a',busy=False,stale=True,process=object(),background_jobs_active=True)
+        self.assertFalse(qa.guard(rec,[],'a','model','draft'))
+        b.toast.emit.assert_called_once()
