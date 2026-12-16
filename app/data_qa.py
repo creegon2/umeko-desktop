@@ -97,8 +97,15 @@ class DataQA:
     def paths(self, record):
         meta = self.b.store.data['sessionMeta'].setdefault(record.id or 'pending-' + record.key, {})
         key = meta.get('dataQaId')
-        if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{32}', key):
-            key = meta['dataQaId'] = uuid4().hex
+        if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{12}(?:[0-9a-f]{20})?', key):
+            # Keep room for the engine's nested index files. Existing homes keep their full IDs.
+            used = {item.get('dataQaId') for item in self.b.store.data['sessionMeta'].values()
+                    if isinstance(item, dict) and isinstance(item.get('dataQaId'), str)}
+            while True:
+                key = uuid4().hex[:12]
+                if key not in used and not (self.cowork.root / 'data-private' / key).exists():
+                    break
+            meta['dataQaId'] = key
             self.b.store.save()
         home = self.cowork.root / 'data-private' / key
         work = Path(record.workspace or self.b.store.default_workspace).resolve()

@@ -441,3 +441,21 @@ class TicketRegressions(unittest.TestCase):
         self.assertTrue(data_qa.data_busy([rec]))
         data_qa.learning_status(rec,dict(file='b.xlsx',state='failed'))
         self.assertFalse(PiSessionPool.protected(rec))
+
+    def test_short_home_collision_and_legacy_id(self):
+        from app.data_qa import DataQA
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            meta={'other':{'dataQaId':'0'*12},'old':{'dataQaId':'a'*32}}
+            store=NS(data={'sessionMeta':meta},save=Mock(),default_workspace=root/'work')
+            b=NS(store=store,localCapabilities=Mock(),_pool=NS(records={}))
+            qa=DataQA(NS(b=b,root=root/'cowork'))
+            (root/'cowork'/'data-private'/('1'*12)).mkdir(parents=True)
+            with patch('app.data_qa.uuid4',side_effect=[NS(hex=n*32) for n in '012']):
+                rec=NS(id='new',workspace='')
+                key,home,exports=qa.paths(rec)
+                self.assertEqual(key,'2'*12)
+                self.assertEqual(home.name,exports.name)
+                self.assertEqual(qa.paths(rec)[0],key)
+                self.assertEqual(qa.paths(NS(id='old',workspace=''))[0],'a'*32)
+                store.save.assert_called_once()
