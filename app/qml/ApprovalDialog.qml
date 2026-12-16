@@ -41,7 +41,7 @@ Popup {
         ScrollView {
             visible: root.approvalBackend.pendingApproval.method === "confirm" && root.view.structured !== true
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-            TextArea { text: root.approvalBackend.pendingApproval.detail || ""; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.family: "Consolas"; readOnly: true; selectByMouse: true; wrapMode: TextArea.Wrap; padding: 14
+            TextArea { text: root.approvalBackend.pendingApproval.dataQaDownload ? I18n.t("data.confirm.detail") : root.approvalBackend.pendingApproval.detail || ""; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.family: "Consolas"; readOnly: true; selectByMouse: true; wrapMode: TextArea.Wrap; padding: 14
                 background: Rectangle { color: Theme.bg; radius: 7; border.color: Theme.line }
             }
         }
@@ -79,7 +79,7 @@ Popup {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
             ActionButton { id: denyButton; objectName: root.actionPrefix + "denyToolButton"; text: I18n.t("拒绝"); onClicked: root.approvalBackend.respondApproval(false) }
-            ActionButton { objectName: root.actionPrefix + "allowToolButton"; text: I18n.t("确认"); primary: true; onClicked: { if (root.approvalBackend.pendingApproval.method === "confirm") root.approvalBackend.respondApproval(true); else root.approvalBackend.respondPiDialog(root.approvalBackend.pendingApproval.method === "select" ? choice.currentText : dialogInput.text) } }
+            ActionButton { objectName: root.actionPrefix + "allowToolButton"; text: I18n.t(root.approvalBackend.pendingApproval.dataQaDownload ? "data.confirm.button" : "确认"); primary: true; onClicked: { if (root.approvalBackend.pendingApproval.method === "confirm") root.approvalBackend.respondApproval(true); else root.approvalBackend.respondPiDialog(root.approvalBackend.pendingApproval.method === "select" ? choice.currentText : dialogInput.text) } }
         }
     }
 }

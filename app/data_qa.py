@@ -11,12 +11,25 @@ from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 
 SUPPORTED = sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'
 ASSETS = ('data-qa-engine', 'data-qa-bge-base-zh')
+SELECTORS = ('data-qa', *ASSETS)
 TOOLS = tuple('mcp__data_qa__' + name for name in ('add_data_file', 'data_status', 'list_data', 'ask'))
 PROMPT = """Act as a data specialist. For table lookups, totals, filters and detail exports, proactively use the built-in data_qa tools. Submit every attached table by absolute path
 to add_data_file. An acknowledgement is not readiness. Wait for data_status to report readiness before ask.
 For existing sources consult list_data. Resolve ambiguous source choices with the user. Never invent results.
 Include the exact SQL and deliver the full returned CSV with submit_to_chatbox. Use Office skills for charts
 and workbook deliverables. Never open the private engine state or print its settings."""
+
+
+def download_request(request):
+    if not isinstance(request, dict) or not isinstance(request.get('arguments'), dict):
+        return False
+    args = request['arguments']
+    if request.get('operation') == 'batch':
+        items = args.get('operations')
+        return isinstance(items, list) and any(
+            download_request(item) for item in items
+            if isinstance(item, dict) and item.get('operation') != 'batch')
+    return request.get('operation') == 'localCapabilities.download' and args.get('id') in SELECTORS
 
 
 def configure(defaults):
@@ -33,7 +46,11 @@ def release(record):
         server, session, _ = lease
         server.data_grants.revoke(session)
         record.data_lease = None
-        record.stale = bool(record.process)
+        if getattr(record, 'data_generation', None):
+            record.data_generation = None
+            record.data_starting = record.data_requested = False
+        else:
+            record.stale = bool(record.process)
 
 
 def data_records(pool):
@@ -77,6 +94,55 @@ class DataQA:
     def active(self, record):
         return SUPPORTED and self.cowork.profiles.get(record.cowork, {}).get('typeId') == 'data'
 
+    def enable(self, record, generation):
+        if not SUPPORTED:
+            return {'reason': 'unsupported_platform'}
+        if self.b.store.data['agent'].get('safeMode'):
+            return {'reason': 'safe_mode'}
+        if (not generation or record.phase != 'running' or record.cancelled
+                or getattr(record, 'global_agent', '') or getattr(record, 'terminal_owned', False)
+                or self.b.store.data['sessionMeta'].get(record.id, {}).get('pluginSession')
+                or (record.cowork and not self.cowork.allows_desktop_control(record))):
+            return {'reason': 'disabled'}
+        if getattr(record, 'data_lease', None):
+            return {'reason': 'busy'}
+        if not record.provider or not record.model:
+            return {'reason': 'no_model'}
+        if not self.installed():
+            return {'reason': 'missing_components'}
+        tables = [item for item in getattr(record, 'attachments', [])
+                  if Path(item['path']).suffix.lower() in ('.csv', '.xlsx', '.xls')]
+        if not self.guard(record, tables, record.provider, record.model, automatic=False):
+            return {'reason': 'disabled'}
+        record.data_generation = generation
+        record.data_starting = record.data_requested = True
+        try:
+            descriptor = self.descriptor(record)
+            if descriptor:
+                return {'descriptor': descriptor}
+        except (OSError, RuntimeError, ValueError):
+            pass
+        self.reset(record)
+        return {'reason': 'unavailable'}
+
+    def reset(self, record):
+        generation = getattr(record, 'data_generation', None)
+        if not generation:
+            return False
+        release(record)
+        record.data_generation = None
+        record.data_requested = record.data_starting = False
+        if record.process:
+            self.b._write_pi({'type': 'data_qa_reset', 'id': generation}, record)
+        return True
+
+    def before_turn(self, record, provider, model):
+        lease = getattr(record, 'data_lease', None)
+        if (not lease or self.b.store.data['agent'].get('safeMode') or
+                (record.provider, record.model) != (provider, model) or
+                not lease[0].data_grants.renew(lease[1], lease[2])):
+            self.reset(record)
+
     def installed(self):
         return all(self.manager.paths(asset) for asset in ASSETS)
 
@@ -96,7 +162,7 @@ class DataQA:
             raise ValueError('当前工作区包含问数的内部数据目录，请换一个工作区。')
         return key, home, work / 'exports' / key
 
-    def guard(self, record, files, provider, model, intent=None, *, overview=False):
+    def guard(self, record, files, provider, model, intent=None, *, overview=False, automatic=True):
         try:
             if self.b.store.data['agent'].get('safeMode'):
                 release(record)
@@ -115,6 +181,8 @@ class DataQA:
             if self.manager.activeOperation == 'remove' and self.manager.activeAsset in ASSETS:
                 raise ValueError('问数正在运行，请先停止相关对话再删除。')
             if not self.installed():
+                if not automatic:
+                    return False
                 if intent is not None:
                     self.waiting[record.key] = (record, intent, tuple(item['path'] for item in files))
                 self.manager.perform('download', 'data-qa')

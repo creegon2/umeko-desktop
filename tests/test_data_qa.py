@@ -368,3 +368,64 @@ class TicketRegressions(unittest.TestCase):
         rec=NS(key='a',busy=False,stale=True,process=object(),background_jobs_active=True)
         self.assertFalse(qa.guard(rec,[],'a','model','draft'))
         b.toast.emit.assert_called_once()
+
+class ActivationRegressions(unittest.TestCase):
+    def make_session(self, folder):
+        from app.data_qa import DataQA
+        root=Path(folder)
+        work=root/'work'
+        work.mkdir()
+        rec=NS(id='main', key='key', cowork='', model='same', provider='one', process=object(),
+               workspace=str(work), busy=True, phase='running', cancelled=False, stale=False)
+        store=NS(data={'sessionMeta':{},'agent':{}},save=Mock())
+        server=NS(port=1,data_grants=gateway_module.ConversationGrants())
+        b=NS(store=store, gateway=Mock(), localCapabilities=Mock(), private_server=server,root=root,
+             _pool=NS(records={'key':rec}), toast=Mock(), _write_pi=Mock())
+        qa=DataQA(NS(root=root/'cowork',b=b,profiles={}))
+        qa.manager.paths.side_effect=lambda name:{'engine':'engine','weights':'weights'}
+        return qa,rec
+
+    def test_unsupported_enable(self):
+        with tempfile.TemporaryDirectory() as td, patch('app.data_qa.SUPPORTED',False):
+            qa,r=self.make_session(td)
+            self.assertEqual(qa.enable(r,'id'),{'reason':'unsupported_platform'})
+            self.assertFalse(qa.b.store.data['sessionMeta'])
+
+    def test_activation_scope_reset_and_reopen(self):
+        with tempfile.TemporaryDirectory() as td, patch('app.data_qa.SUPPORTED',True):
+            qa,r=self.make_session(td)
+            self.assertIsNone(qa.descriptor(r))
+            qa.b.store.data['agent']['safeMode']=True
+            self.assertEqual(qa.enable(r,'id')['reason'],'safe_mode')
+            qa.b.store.data['agent']['safeMode']=False
+            first=qa.enable(r,'a')['descriptor']['env']
+            self.assertTrue(qa.reset(r))
+            self.assertIsNone(qa.b.private_server.data_grants.resolve(first['RUBIK_CHAT_KEY']))
+            self.assertIsNone(qa.descriptor(r))
+            self.assertIsNotNone(r.process)
+            qa.b._write_pi.assert_called_once()
+            second=qa.enable(r,'b')['descriptor']['env']
+            self.assertEqual(first['RUBIK_HOME'],second['RUBIK_HOME'])
+            self.assertNotEqual(first['RUBIK_CHAT_KEY'],second['RUBIK_CHAT_KEY'])
+
+    def test_missing_never_auto_downloads(self):
+        with tempfile.TemporaryDirectory() as td, patch('app.data_qa.SUPPORTED',True):
+            qa,r=self.make_session(td)
+            qa.manager.paths.side_effect=None
+            qa.manager.paths.return_value={}
+            self.assertEqual(qa.enable(r,'a')['reason'],'missing_components')
+            qa.manager.perform.assert_not_called()
+            self.assertFalse(qa.b.store.data['sessionMeta'])
+
+    def test_one_click_one_operation(self):
+        from app.umeko_control import UmekoControl
+        with tempfile.TemporaryDirectory() as td, patch('app.data_qa.SUPPORTED',True):
+            qa,r=self.make_session(td)
+            control=NS(b=qa.b, _dispatch=Mock(return_value={'ok':True}))
+            req={'operation':'localCapabilities.download','arguments':{'id':'data-qa-engine'}}
+            for call in (req,{'operation':'batch','arguments':{'operations':[req]}}):
+                self.assertFalse(UmekoControl.execute(control,call,r)['ok'])
+                r.data_download_grant='click'
+                self.assertTrue(UmekoControl.execute(control,call,r)['ok'])
+                self.assertFalse(UmekoControl.execute(control,call,r)['ok'])
+            self.assertEqual(control._dispatch.call_count,2)

@@ -39,12 +39,12 @@ export function loadMcpForContext(loadConfig, ctx, { agentDir, parentCwd, safeMo
   return { ...loadConfig({ agentDir, cwd: ctx.cwd, projectTrusted }), projectTrusted };
 }
 
-export function withMcpToolAllowlist(pi, allowed, registeredServers = new Map()) {
+export function withMcpToolAllowlist(pi, allowed, registeredServers = new Map(), dynamicAllowed) {
   return new Proxy(pi, { get(target, key) {
-    if (key === 'getMcpServers') return () => [];
+    if (!dynamicAllowed && key === 'getMcpServers') return () => [];
     if (key === 'registerTool') return tool => {
       const server = registeredServers.get(tool.name);
-      if (allowed.has(tool.name) && (!server || tool.namespace?.aliases?.includes(server)))
+      if ((allowed.has(tool.name) || dynamicAllowed?.(tool.name)) && (!server || tool.namespace?.aliases?.includes(server)))
         target.registerTool(tool.exposure === 'hidden' ? tool : { ...tool, exposure: 'direct' });
     };
     return target[key];

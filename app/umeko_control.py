@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 from .chat_wallpaper import validate_options
+from . import data_qa
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, model_choices
 from .session_requests import SessionRequests
 from .system_snapshot import request_snapshot
@@ -143,6 +144,12 @@ class UmekoControl(QObject):
             if time.monotonic() - job['created'] > 600:
                 self._finish(identifier, {'ok': False, 'error': 'Timed out waiting for an idle desktop task'})
                 continue
+            if job.get('assetSelector') in data_qa.SELECTORS:
+                if not caller or self.b.store.data['agent'].get('safeMode'):
+                    self._finish(identifier, {'ok': False, 'reason': 'disabled'})
+                    continue
+                if self.b.localCapabilities.busy:
+                    continue
             spec = self.operations.get(job['operation'], {'idle': 'all'})
             if self._blocked(spec, job['arguments'], caller): break
             job['status'] = 'running'
@@ -157,6 +164,8 @@ class UmekoControl(QObject):
         job.update(status='done' if result.get('ok') else 'failed', result=redacted(result))
         job.pop('arguments', None)
         job['pending'].clear()
+        if job.get('assetSelector') in data_qa.SELECTORS:
+            self.b.cowork.changed.emit()
 
     def _observe(self, identifier, token):
         self.jobs[identifier]['pending'].add(token)
@@ -277,6 +286,14 @@ class UmekoControl(QObject):
         return {'status': 'accepted', 'jobId': identifier}
 
     def execute(self, request, caller=None, queue=True, _job_id=None, *, reply=None):
+        # Only the desktop approval handler can create this single-use permission.
+        if _job_id is None and data_qa.download_request(request):
+            allowed = caller and getattr(caller, 'data_download_grant', None)
+            if caller:
+                caller.data_download_grant = None
+            if (not allowed or not data_qa.SUPPORTED or self.b.store.data['agent'].get('safeMode')
+                    or self.b.store.data['sessionMeta'].get(caller.id, {}).get('pluginSession')):
+                return {'ok': False, 'status': 'denied', 'reason': 'confirmation_required'}
         return self._dispatch(request, caller, queue, _job_id, reply=reply)
 
     def _confirmed_widget_install(self, arguments, caller):
@@ -396,7 +413,7 @@ class UmekoControl(QObject):
             operations = args.get('operations')
             if not isinstance(operations, list) or not 1 <= len(operations) <= 32: raise ValueError('batch needs 1-32 operations')
             if any(item.get('operation') == 'batch' for item in operations if isinstance(item, dict)): raise ValueError('Nested batches are not supported')
-            results = [self.execute(item, caller, queue) for item in operations]
+            results = [self._dispatch(item, caller, queue) for item in operations]
             return {'ok': all(item['ok'] for item in results), 'results': results}
         if operation == 'settings.get':
             settings = b.config
@@ -497,9 +514,17 @@ class UmekoControl(QObject):
                 if queue:
                     return self._queue(operation, args, caller)
                 raise ValueError('请等待当前任务结束后管理供应商')
+            data_download = action == 'download' and values[0] in data_qa.SELECTORS
+            if data_download and caller and queue and manager.busy:
+                result = self._queue(operation, args, caller)
+                self.jobs[result['jobId']].update(assetCaller=caller.key, assetSelector=values[0])
+                b.cowork.changed.emit()
+                return result
             identifier = job_id or self._new_job(operation, 'running')
             if action == 'download' and caller:
                 self.jobs[identifier].update(assetCaller=caller.key, assetSelector=values[0])
+                if data_download:
+                    b.cowork.changed.emit()
             previous = self._dispatching
             self._dispatching = identifier
             try:

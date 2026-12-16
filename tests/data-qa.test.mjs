@@ -159,3 +159,84 @@ test('sandbox refresh reconnects only ordinary local servers', async()=>{
   assert.equal(count,1);
   await foreign.close();
 });
+
+import {createUmekoControl} from '../runtime/umeko-control.mjs';
+
+test('a direct or batched data download needs an interactive, non-plugin confirmation',async()=>{
+  for (const id of ['data-qa','data-qa-engine','data-qa-bge-base-zh']) {
+    const request={operation:'localCapabilities.download',arguments:{id}};
+    for (const call of [request,{operation:'batch',arguments:{operations:[request]}}]) {
+      for(const [pluginSession,hasUI,allow] of [[true,true,true],[false,false,true],[false,true,false],[false,true,true]]) {
+        let buttons=0,sent=0,tool;
+        const ctl=createUmekoControl({emit:event=>{
+          sent++;
+          queueMicrotask(()=>ctl.response({id:event.id,result:{ok:true}}));
+        }});
+        ctl.extension({registerTool:t=>{if(t.name==='umeko_desktop')tool=t;},registerCommand(){},getActiveTools:()=>[]},{pluginSession});
+        const result=await tool.execute('id',call,new AbortController().signal,undefined,
+          {hasUI,ui:{confirm:async()=>{buttons++;return allow;}}});
+        assert.equal(buttons,Number(!pluginSession && hasUI));
+        assert.equal(sent,Number(!pluginSession && hasUI && allow));
+        assert.equal(!!result.isError,pluginSession || !hasUI || !allow);
+      }
+    }
+  }
+});
+
+test('dataQa.enable cannot serialize private host fields', async()=>{
+  const ctl=createUmekoControl({emit:()=>assert.fail('generic channel')});
+  let tool;
+  ctl.extension({registerTool:t=>{if(t.name==='umeko_desktop')tool=t;},registerCommand(){},getActiveTools:()=>[]},
+    {enableDataQa:async()=>({ok:true,status:'ready',tools:[],descriptor:{RUBIK_CHAT_KEY:'canary'},RUBIK_HOME:'private'})});
+  const result=await tool.execute('test',{operation:'dataQa.enable'},new AbortController().signal,undefined,{});
+  assert.deepEqual(JSON.parse(result.content[0].text),{ok:true,status:'ready',tools:[]});
+});
+
+test('session-owned registration survives refresh, fails closed on mismatch and rolls back a cancelled handshake',async()=>{
+  const code=readFileSync(new URL('../runtime/bridge.mjs',import.meta.url),'utf8');
+  const source=code.slice(code.indexOf('const dataRegistrations ='),code.indexOf('function preparedMcpServer('));
+  const expose=code.slice(code.indexOf('function exposeNativeTools('),code.indexOf('function outputContinuationExtension('));
+  const events=[];
+  const session={sessionManager:{getSessionId:()=> 'a'},extensionRunner:{getCommand:()=>true},
+    getAllTools:()=>[{name:'read'},...state.dataNames.map(name=>({name}))],
+    setActiveToolsByName:names=>{active=names;}};
+  let active=['read'],marker;
+  const pi={getActiveTools:()=>active,setActiveTools:names=>{active=names;},
+    registerMcpServer:(name,config)=>{marker={name,scope:'extension',source:'<inline:data-qa>',config};},
+    unregisterMcpServer:()=>{active=['read'];}};
+  const state=Function('createMcpToolName','runtime','dataQaEntry','emit',`
+    const config={cowork:{}},sideWorker=false,desktopBlockedTools=()=>[],blockedToolNames=()=>[],
+    inactiveCoworkDelegation=()=>[],coworkToolNames=()=>['read'],ANALYZE_IMAGE='image',
+    mcpEntries=[],mcpTools=new Map(),toolSelection=()=>true;
+    ${source}
+    ${expose}
+    return {dataOwners,dataRequests,enableDataQa,dataRegistrations,resolveDesktopEntry,exposeNativeTools,resetDataRegistration,dataNames};
+  `)(createMcpToolName,{session},dataQaEntry,e=>events.push(e));
+  state.dataOwners.set('a',pi);
+  const start=signal=>{
+    const pending=state.enableDataQa(session,signal);
+    const id=events.at(-1).id;
+    state.dataRequests.get(id)({descriptor:{launcher:'launcher',engine:'engine',env:{RUBIK_CHAT_KEY:'fixture'}}});
+    return pending;
+  };
+  const aborter=new AbortController();
+  const first=start(aborter.signal);
+  assert.equal(marker.config.command,'');
+  assert.equal(JSON.stringify(marker).includes('fixture'),false);
+  for(const field of ['scope','source','name'])assert.throws(()=>state.resolveDesktopEntry({...marker,[field]:'other'},'a'));
+  assert.throws(()=>state.resolveDesktopEntry(marker,'b'));
+  assert.equal(state.resolveDesktopEntry(structuredClone(marker),'a').config.command,'launcher');
+  aborter.abort();
+  assert.equal((await first).ok,false);
+  assert.equal(events.at(-1).type,'data_qa_rollback');
+  assert.throws(()=>state.resolveDesktopEntry(marker,'a'));
+  const next=start(new AbortController().signal);
+  const row=Array.from(state.dataRegistrations.values())[0];
+  row.finish(true);
+  assert.equal((await next).ok,true);
+  state.exposeNativeTools(session);
+  assert.deepEqual(active,['read',...state.dataNames]);
+  state.resetDataRegistration(row.id);
+  state.exposeNativeTools(session);
+  assert.deepEqual(active,['read']);
+});

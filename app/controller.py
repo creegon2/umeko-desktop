@@ -2242,6 +2242,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(bool)
     def respondApproval(self, allowed):
         value = allowed if self._view.approval.get("method") == "confirm" else None
+        if self._view.approval.get('dataQaDownload'):
+            self._view.data_download_grant = self._view.approval.get('id') if value else None
         host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
         service = getattr(host, '_sessions', None)
         if service and service.desktop_answer(self._view, self._view.approval.get('id'), value):
@@ -3067,6 +3069,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record = self._view
         group = provider == GROUP_PROVIDER
         changes_group = group != self.modelGroupSelected
+        dynamic_data = bool(getattr(record, 'data_generation', None))
         if changes_group and (record.busy or record.subagents_active):
             return self.toast.emit("请等待当前任务结束后切换模型")
         if group:
@@ -3081,13 +3084,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         else:
             if (model, provider) != (record.model, record.provider):
                 from .data_qa import release
-                if getattr(record, "data_lease", None):
+                if dynamic_data:
+                    self._cowork.data_qa.reset(record)
+                elif getattr(record, "data_lease", None):
                     release(record)
                     self._pool.retire(record)
                 record.context_usage = {}
             record.model, record.provider = model, provider
             record.pending_selection = None
-            if changes_group and record.process:
+            if changes_group and record.process and not dynamic_data:
                 record.stale = True
             if changes_group and record.id:
                 self._index_record(record)
@@ -3111,7 +3116,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         if record.pending_selection is not None:
             from .data_qa import release
-            release(record)
+            if getattr(record, 'data_generation', None):
+                self._cowork.data_qa.reset(record)
+            else:
+                release(record)
             record.provider, record.model = record.pending_selection
             record.pending_selection = None
             record.context_usage = {}

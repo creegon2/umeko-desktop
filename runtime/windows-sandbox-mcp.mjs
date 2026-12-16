@@ -87,7 +87,7 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
   const transportFor = (server, work, auth) => deferredTransport(resolveEntry(server), work, auth);
   const extensionFor = config => pi => {
     let projectTrusted = false;
-    let sessionId;
+    let sessionId, restrictedEntries;
     pi.on('tool_call', async event => {
       if (isMcpTool(event.toolName) || ['codemode', 'tool_search'].includes(event.toolName)) {
         // A second policy update may queue while the first reconnect finishes.
@@ -100,11 +100,15 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
       loadConfig(ctx) {
         const loaded = config(ctx);
         projectTrusted = loaded.projectTrusted === true;
+        restrictedEntries = loaded.restrictExtensions ? new Set(loaded.servers) : undefined;
         sessionId = ctx.sessionManager?.getSessionId();
         return loaded;
       },
       acquireConnection(options, create) {
         const transportEntry = resolveEntry(options.entry, sessionId);
+        if ((options.entry.config.command === '' || (restrictedEntries && !restrictedEntries.has(options.entry))) &&
+            !trustedDataConfigs.has(transportEntry.config))
+          throw new Error('data_qa_unavailable');
         return connectionPool.acquire({
           ...options, projectTrusted, transportEntry, sessionId,
           sandboxIndependent: trustedDataConfigs.has(transportEntry.config),

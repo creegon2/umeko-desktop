@@ -235,6 +235,21 @@ function dataDiagnostics(entries) {
   return [...entries, ...Array.from(dataRegistrations.values(), row => row.entry)];
 }
 
+function sessionDataTools(session) {
+  const pi = dataOwners.get(session.sessionManager.getSessionId());
+  return [...dataRegistrations.values()].find(row => row.pi === pi && row.ready)?.tools || [];
+}
+
+function resetDataRegistration(id) {
+  for (const [key,row] of dataRegistrations) {
+    if (row.id !== id) continue;
+    row.finish(false);
+    row.pi.unregisterMcpServer("data-qa");
+    dataRegistrations.delete(key);
+    for (const name of row.tools) mcpTools.delete(name);
+  }
+}
+
 function dataRegistrationExtension(pi) {
   pi.on("session_start", (_event, ctx) => {
     const id = ctx.sessionManager.getSessionId();
@@ -247,6 +262,7 @@ function dataRegistrationExtension(pi) {
       if (row.pi === pi) {
         dataRegistrations.delete(key);
         row.finish(false);
+        emit({type:"data_qa_rollback",id:row.id});
       }
     }
   });
@@ -257,12 +273,13 @@ async function enableDataQa(ctx, signal) {
   const sessionId = ctx.sessionManager.getSessionId();
   const pi = dataOwners.get(sessionId);
   const refused = reason => ({ok:false, status:"unavailable", tools:[], reason});
-  if (!pi || runtime?.session.sessionManager.getSessionId() !== sessionId || sideWorker ||
+  if (!pi || runtime?.session.sessionManager.getSessionId() !== sessionId || sideWorker || config.remoteWorkspaceEnabled ||
       config.agent?.safeMode || config.pluginSessionPolicy || config.globalCoordinator || config.terminalOwned)
     return refused("disabled");
   const previous = [...dataRegistrations.values()].find(row => row.pi === pi);
+  if (dataRequests.size) return refused("busy");
   if (previous?.ready) return {ok:true, status:"ready", tools:previous.tools};
-  if (previous || mcpEntries.some(row => mcpNamespace(row.name) === mcpNamespace("data-qa")))
+  if (previous || !runtime.session.extensionRunner.getCommand("mcp") || mcpEntries.some(row => mcpNamespace(row.name) === mcpNamespace("data-qa")))
     return refused("conflict");
   const id = crypto.randomUUID();
   const key = dataKey(sessionId, "extension", dataSource, "data-qa", id);
@@ -285,7 +302,7 @@ async function enableDataQa(ctx, signal) {
         const tools = dataNames.filter(name => !blockedToolNames(config.blockedTools).includes(name) &&
           toolSelection(config.piCapabilities, {name,owner:"mcp:data-qa"}));
         if (!tools.length) return cancel();
-        dataRegistrations.set(key, {pi, entry, tools, finish, signal, ready:false});
+        dataRegistrations.set(key, {id, pi, entry, tools, finish, signal, ready:false});
         pi.registerMcpServer("data-qa", {command:"", args:[id], timeout:300, exposure:"direct"});
         registered = true;
       } catch { cancel(); }
@@ -298,14 +315,15 @@ async function enableDataQa(ctx, signal) {
     if (!row.tools.every(name => pi.getActiveTools().includes(name))) return refused("disabled");
     row.ready = success = true;
     row.signal = undefined;
+    emit({type:"data_qa_ready", id});
     return {ok:true,status:"ready",tools:row.tools};
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
     dataRequests.delete(id);
     if (!success) {
-      dataRegistrations.delete(key);
-      if (registered) pi.unregisterMcpServer("data-qa");
+      if (registered) resetDataRegistration(id);
+      else dataRegistrations.delete(key);
       emit({type:"data_qa_rollback", id});
     }
   }
@@ -375,9 +393,12 @@ function trackMcpTools(extension, cowork = false) {
       const owner = (entry?.displayName ? "cowork:mcp:" : "mcp:") + (entry?.displayName || server);
       const shortName = tool.label?.startsWith(server + "/") ? tool.label.slice(server.length + 1) : "";
       mcpTools.set(tool.name, { server, owner, exposure: tool.exposure || "direct", shortName });
-      const enabled = cowork || toolSelection(config.piCapabilities, { ...tool, owner });
+      const data = server === "data-qa" && !entry;
+      const enabled = data
+        ? [...dataRegistrations.values()].some(row => row.tools.includes(tool.name))
+        : cowork || toolSelection(config.piCapabilities, { ...tool, owner });
       const result = target.registerTool(enabled ? tool : { ...tool, exposure: "hidden" });
-      if (server === "data-qa" && enabled) {
+      if (data && enabled) {
         for (const row of dataRegistrations.values()) {
           if (!row.ready && row.tools.every(name => row.pi.getAllTools().some(t => t.name === name && t.exposure === "direct")))
             row.finish(true);
@@ -635,6 +656,8 @@ function ask(subagent, method, title, detail = "", options = [], dangerCategory,
   const id = crypto.randomUUID();
   return new Promise(resolve => {
     const event = { type: "ui_request", id, method, title, detail, options };
+    if (method === "confirm" && title === "data.confirm.title" && !subagent)
+      event.dataQaDownload = true;
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
@@ -672,7 +695,14 @@ const dialogActions = subagent => ({
 });
 const ui = {
   ...dialogActions(false),
-  notify: (message, level) => { const output = commandOutput.getStore(); if (output) output.push({ message, level }); else if (capturingMcp) mcpStatus = message; else emit({ type: "notice", message }); },
+  notify: (message, level) => {
+    const output = commandOutput.getStore();
+    if (dataRegistrations.size || capturingMcp)
+      message = redactMcpDiagnostic(message, dataDiagnostics(mcpEntries));
+    if (output) output.push({ message, level });
+    else if (capturingMcp) mcpStatus = message;
+    else emit({ type: "notice", message });
+  },
   setStatus: (_key, text) => emit({ type: "status", text: text || "" }),
   setWorkingMessage: text => emit({ type: "status", text: text || "" }),
   setWorkingVisible() {}, setWorkingIndicator() {}, setHiddenThinkingLabel() {},
@@ -1014,9 +1044,9 @@ function privateMcpEntries(agentDir, cwd) {
   })) };
 }
 
-function scopedMcpFactory(tools, loadConfig, registeredServers) {
+function scopedMcpFactory(tools, loadConfig, registeredServers, dynamic = false) {
   const selected = new Set(tools);
-  return pi => sandboxMcp.extensionFor(loadConfig)(withMcpToolAllowlist(pi, selected, registeredServers));
+  return pi => sandboxMcp.extensionFor(loadConfig)(withMcpToolAllowlist(pi, selected, registeredServers, dynamic ? name => dataNames.includes(name) : undefined));
 }
 
 function childMcpFactory(input, tools) {
@@ -1052,9 +1082,9 @@ function coworkMcpFactory(input, tools, owners, onLoad) {
     ].map(entry => entry.config.exposure === "hidden" ? entry : { ...entry, config: { ...entry.config, exposure: "direct" } });
     if (data) servers.push(dataQaEntry(data));
     onLoad?.(servers);
-    return { servers, errors: [...ordinary.errors, ...scoped.errors],
+    return { servers, restrictExtensions:true, errors: [...ordinary.errors, ...scoped.errors],
       projectTrusted: ordinary.projectTrusted, autoEnableCodemode: false };
-  });
+  }, undefined, !!onLoad && tools.includes(UMEKO_TOOL));
 }
 
 function enableGroupChatTool(session) {
@@ -1078,7 +1108,7 @@ function exposeNativeTools(session) {
   }
   if (config?.cowork && !config.cowork.fullTools) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
-    const selected = coworkToolNames(config);
+    const selected = [...coworkToolNames(config), ...sessionDataTools(session)];
     session.setActiveToolsByName([...new Set(selected)].filter(name => available.has(name) && !blocked.has(name))
       .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model, {ocrFallback:true})));
     return;
@@ -1307,7 +1337,7 @@ async function init(input) {
       const external = !input.agent?.safeMode && (childHasExternal || [...owners].some(owner => isAbsolute(owner)));
       ordinary = external ? await sessionExtensionPaths(Pi, {...input,cwd,agentDir}, nativeManager) : [];
       selectedExtensions = [
-        ...builtins.filter(name => name !== "mcp" || (!input.agent?.safeMode && input.cowork.allowedTools.some(tool => tool.startsWith("mcp__"))))
+        ...builtins.filter(name => name !== "mcp" || (!input.agent?.safeMode && input.cowork.allowedTools.some(tool => tool === UMEKO_TOOL || tool.startsWith("mcp__"))))
           .map(name => "builtin:" + name),
         ...ordinary.filter(path => owners.has(path) && !path.startsWith("builtin:")),
       ];
@@ -1430,7 +1460,7 @@ async function init(input) {
           { name: "generation", builtin: true, replaceable: false, factory: generationExtension },
           { name: "data-qa", hidden: true, replaceable: false, factory: dataRegistrationExtension },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
-            umekoControl.extension(pi, { enableDataQa, runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
+            umekoControl.extension(pi, { enableDataQa, pluginSession: !!input.pluginSessionPolicy, runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
               manageSelf: (args, signal) => manageCoordinator({Pi, input, session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
@@ -1789,6 +1819,8 @@ function stopRun() {
   clearDialogs({keepChildren:true});
   loopReview.clear();
   umekoControl.clear();
+  for (const request of dataRequests.values()) request({reason:"cancelled"});
+  for (const row of dataRegistrations.values()) if (!row.ready) row.finish(false);
   if (session) inputQueue.cancel();
   const sessionId = session?.sessionManager.getSessionId();
   const priorFailures = currentRun?.cleanupFailures.slice() || [];
@@ -1879,6 +1911,7 @@ async function execute(input) {
     return;
   }
   if (input.type === "loop_review_response") { loopReview.response(input); return; }
+  if (input.type === "data_qa_reset") { resetDataRegistration(input.id); return; }
   if (input.type === "data_qa_response") {
     const respond = dataRequests.get(input.id);
     dataRequests.delete(input.id);

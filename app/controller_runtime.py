@@ -536,6 +536,8 @@ class PiControllerMixin:
             model, provider = self.store.data["selectedModel"], self.store.data["selectedProvider"]
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
         data = getattr(self._cowork, 'data_qa', None)
+        if data and getattr(record, 'data_generation', None):
+            data.before_turn(record, provider, model)
         if data and data.active(record):
             if not data.guard(record, attachments, provider, model, text):
                 return False
@@ -795,6 +797,18 @@ class PiControllerMixin:
             elif record.stale and not self._pool.protected(record):
                 self._pool.retire(record)
             self._pool.trim()
+            return
+        if kind in ('data_qa_request', 'data_qa_ready', 'data_qa_rollback'):
+            qa = self._cowork.data_qa
+            generation = event.get('id')
+            if kind == 'data_qa_request':
+                self._write_pi({'type': 'data_qa_response', 'id': generation,
+                                **qa.enable(record, generation)}, record)
+            elif generation and generation == getattr(record, 'data_generation', None):
+                if kind == 'data_qa_rollback':
+                    qa.reset(record)
+                else:
+                    record.data_starting = False
             return
         if kind == 'umeko_request':
             def respond(result):
@@ -1100,6 +1114,7 @@ class PiControllerMixin:
             if visible:
                 self.editorText.emit(record.draft)
         elif kind == "ui_request_cleared":
+            record.data_download_grant = None
             # Send-now, Ctrl+S and steering a queued item interrupt the turn
             # in Pi, which resolves the dialog shown here without an answer.
             if record.approval.get("id") == event.get("id"):
@@ -1107,6 +1122,10 @@ class PiControllerMixin:
                 if visible:
                     self.approvalChanged.emit()
         elif kind == "ui_request":
+            if event.get('dataQaDownload') and (event.get('subagent') or
+                    self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession')):
+                self._write_pi({'type':'ui_response','id':event.get('id'),'value':False}, record)
+                return
             host = getattr(getattr(self, '_desktop_plugins', None), '_host_services', None)
             if host and host._sessions is None and self.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'):
                 from .plugin_sessions import PluginSessions
@@ -1209,6 +1228,7 @@ class PiControllerMixin:
                 self._restore_queued(record, [row["text"] for row in record.queue])
                 record.queue = []
             record.phase, record.tool_status = "idle", ""
+            record.data_download_grant = None
             if kind == 'exit' or not record.approval.get('subagent'):
                 record.approval = {}
             if getattr(record, 'stop_token', ''):
@@ -1276,6 +1296,9 @@ class PiControllerMixin:
 
     def _stop(self, record=None):
         record = record or self._view
+        record.data_download_grant = None
+        if getattr(record, 'data_starting', False):
+            self._cowork.data_qa.reset(record)
         lease = getattr(record, 'data_lease', None)
         if lease:
             lease[0].data_grants.cancel(lease[1])

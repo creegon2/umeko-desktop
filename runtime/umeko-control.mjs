@@ -21,7 +21,7 @@ export const umekoDocs = () => instanceDocs?.docsRoot || fileURLToPath(new URL('
 export const umekoHelp = () => ({...(instanceDocs || { docsRoot: umekoDocs(), entry: fileURLToPath(new URL('./umeko-docs/README.md', import.meta.url)) }),
   topics:{'data-qa':'data-qa.md','local-capabilities':'local-capabilities.md',plugins:'plugins.md',provider:'provider-plugins.md',generation:'generation-providers.md',settings:'settings.md',themes:'themes.md',widget:'widget-plugins.md',agents:'global-agents.md',sessions:'sessions.md',command_rules:'command-rules.md'}});
 export function configureUmekoDocs(options) { instanceDocs = prepareDocumentation(options); }
-export const UMEKO_PROMPT = 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
+export const UMEKO_PROMPT = 'For spreadsheet lookups, totals, filtering or exports, read help topic data-qa and enable installed tools in this chat with dataQa.enable. ' + 'umeko-desk 的临时文件存放在 ./.umeko 目录下。 Umeko owns providers, credentials, themes, desktop settings, projects and chats; Pi provider configuration does not apply. For a task with a matching registered tool, use that tool directly with its published parameters. Use super_agent directly for persistent Super Agents (全局智能体) and replies to their requests. Between two ordinary desktop sessions use umeko_desktop sessions.send, sessions.status and sessions.result. Use umeko_desktop help for desktop management you need to look up. Resolve or prepare managed local engines and weights with localCapabilities.get or localCapabilities.download using the published asset IDs. Use widgets.list or widgets.docs when a Widget interface is still unknown. Apply desktop changes through umeko_desktop, not by editing its settings files.';
 
 export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesContext, refreshShellEnvironment, remoteOperation, getSandbox,
   getBoundWidgetTools = () => [],
@@ -89,7 +89,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
         });
       }
     },
-    extension(pi, { enableDataQa, runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
+    extension(pi, { enableDataQa, pluginSession = false, runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
       const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
       const optionalText = maxLength => Type.Optional(Type.String({maxLength}));
       pi.registerTool({
@@ -191,6 +191,13 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           if (operations.some(item => [SUPER_AGENT, 'group_chat.reply'].includes(item?.operation))) {
             return {content:[{type:'text', text:'Call super_agent or reply_to_groupchat directly.'}], isError:true};
           }
+          const download = operations.some(item => item?.operation === 'localCapabilities.download' &&
+            ['data-qa','data-qa-engine','data-qa-bge-base-zh'].includes(item.arguments?.id));
+          if (download) {
+            if (pluginSession || !ctx?.hasUI || !(await ctx.ui.confirm('data.confirm.title', 'data.confirm.detail')))
+              return {content:[{type:'text',text:JSON.stringify({ok:false,status:'denied',reason:'confirmation_required'})}], isError:true};
+            signal?.throwIfAborted();
+          }
           const weakening = current?.enabled && operations.some(item => item?.operation === 'settings.setWindowsSandbox' &&
             (item.arguments?.enabled === false || (!current.allowNetwork && item.arguments?.allowNetwork === true)));
           if (weakening && !(await ctx?.ui?.confirm('Change Windows sandbox protection?', 'This change would allow future Agent commands to run with fewer restrictions.'))) {
@@ -198,10 +205,11 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           }
           let result;
           if (params.operation === 'dataQa.enable') {
-            const result = enableDataQa && !Object.keys(args).length
+            const result = enableDataQa && !pluginSession && !Object.keys(args).length
               ? await enableDataQa(ctx, signal)
               : {ok:false, status:'unavailable', reason:'disabled'};
-            return {content:[{type:'text',text:JSON.stringify(result)}], isError:!result.ok};
+            const {ok, status, tools, reason} = result;
+            return {content:[{type:'text',text:JSON.stringify({ok,status,tools,reason})}], isError:!ok};
           }
           if (params.operation === 'pi.run') {
             try {

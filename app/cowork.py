@@ -422,6 +422,14 @@ class Cowork(QObject):
     def dataQuestionActive(self):
         return self.data_qa.active(self.b._view)
 
+    @Property(str, notify=changed)
+    def dataDownloadState(self):
+        view = self.b._view
+        control = getattr(self.b, '_umeko_control', None)
+        return next((job['status'] for job in getattr(control, 'jobs', {}).values()
+                     if job.get('assetSelector') in data_qa.SELECTORS and job.get('assetCaller') == view.key
+                     and job['status'] in ('running', 'queued')), '')
+
     @Property('QVariantList', notify=typesChanged)
     def templates(self):
         return [{'id': key, 'label': self._local(row['name'])} for key, row in self.categories.items()]
