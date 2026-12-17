@@ -14,7 +14,8 @@ const policyMap = new Map();
 const hour = 3600_000;
 // Start slightly before expiry so a valid idle replay can still use the prefix.
 // The same margin is used when staging a warm summary during an active turn.
-const replayLead = 30_000;
+const replayLead = 90_000;
+const dispatchMargin = 15_000;
 
 export function idleDeadline(lastRequest) {
   return lastRequest + hour - replayLead;
@@ -410,7 +411,7 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
       emergency=true;
     if (stalled && ++noProgress>=2) {
       report("exhausted");
-      throw Error("TODO-TEXT:compaction-exhausted");
+      throw Error("compaction-exhausted");
     }
     const options={signal,apiKey:request.apiKey,headers:request.headers,env:request.env};
     const send=async body=>{
@@ -462,7 +463,7 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
     const covered=valid && (!latest || branch.indexOf(latest)<=branch.findIndex(e=>e.id===current.leaf)) &&
       !branch.slice(branch.findIndex(e=>e.id===current.leaf)+1,cut).some(e=>e.type==="message");
     const replay=valid && covered && cfg.reusePrefix!==false && ["automatic","gateway"].includes(routeInfo?.prefixCacheMode) &&
-      (!routeInfo.cacheTtlSec || Date.now()-current.at<routeInfo.cacheTtlSec*1000);
+      (!routeInfo.cacheTtlSec || Date.now()-current.at<routeInfo.cacheTtlSec*1000-dispatchMargin);
     const value=await summarize({payload:replay ? current.body : null,focus,signal,send,fallback,report,window});
     signal.throwIfAborted();
     const lists=api.computeFileLists(prep.fileOps);
@@ -533,7 +534,7 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
         Date.now()-snapshot.at<ttl*1000-replayLead && route()?.prefixCacheMode!=="none";
     },
     run,external,committed:()=>restoring=committed().catch(()=>report("partial")),report,cancel,
-    failed(error) {problem=error;report("failed");},
+    failed(error) {problem=error;if (!notes.has("exhausted")) report("failed");},
     details() {
       const details={desktopNotes:[...notes],failure:problem?.message};
       notes.clear();problem=undefined;
@@ -560,7 +561,7 @@ export function registerPolicy(session, {api, config, jobs=()=>[], interactive=t
       const captured=snapshot;
       const deadline=idleDeadline(captured.at);
       idleTimer=setTimeout(()=>{
-        if (Date.now()-deadline<replayLead && snapshot===captured && session.isIdle && eligible()) trigger();
+        if (Date.now()-deadline<replayLead-dispatchMargin && snapshot===captured && session.isIdle && eligible()) trigger();
       },Math.max(0,deadline-Date.now()));
       idleTimer.unref?.();
     },
