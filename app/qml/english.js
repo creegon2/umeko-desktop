@@ -1,5 +1,6 @@
 .pragma library
 var strings = {
+  "问数的数据或组件文件夹路径太长，Windows 无法创建需要的文件。请在 Umeko Desktop 设置的「Umeko 数据缓存目录」里把数据目录迁移到路径更短的文件夹（例如 C:\\Umeko）；如果另行设置过「本地能力管理 → 存储位置」，请一并迁移到路径更短的文件夹，然后再试。": "The Data Q&A data or component folder path is too long for Windows to create the required files. In Umeko Desktop settings, under \"Umeko data and cache directory\", move the data directory to a shorter path (for example C:\\Umeko). If you set a custom folder under \"Local capability manager → Storage location\", move it to a shorter path as well, then try again.",
   "正在排队，前面的下载完成后开始准备问数组件。": "Queued. Data Q&A components will start downloading when the current download finishes.",
   "后台任务还在运行，结束后会自动发送这条消息。": "A background task is still running. This message will be sent when it finishes.",
   "问数": "Data Q&A",
