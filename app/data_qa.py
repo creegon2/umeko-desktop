@@ -303,7 +303,7 @@ class DataQA:
         self.cowork = cowork
         self.b = cowork.b
         self.manager = self.b.localCapabilities
-        self._daemon = None
+        self._daemon = SharedDataDaemon(cowork.root / 'data-private' / 'shared') if hasattr(cowork, 'root') else None
         self.waiting = {}
         if SUPPORTED:
             self.manager.operationFinished.connect(self.finished)
@@ -314,8 +314,6 @@ class DataQA:
 
     @property
     def daemon(self):
-        if self._daemon is None:
-            self._daemon = SharedDataDaemon(self.cowork.root / 'data-private' / 'shared')
         return self._daemon
 
     def close(self):
@@ -344,6 +342,11 @@ class DataQA:
     def ready_for_send(self, record, text, files):
         if getattr(record, 'data_lease', None):
             return True
+        # Retiring a speculative Pi releases its grants. Retire before minting
+        # the new one so the start path cannot revoke it before MCP connects.
+        if record.process and record.stale:
+            self.b._pool.retire(record)
+            record.data_requested = True
         grant = self.prepare_session(record)
         future = grant[-1]
         if future.done():
@@ -369,6 +372,10 @@ class DataQA:
 
     def renew_running(self):
         if self._daemon:
+            if self.b.store.data['agent'].get('safeMode') and not data_busy(data_records(self.b._pool)):
+                retire_idle(self.b._pool)
+                self.daemon.worker.submit(self.daemon.retire)
+                return
             self.daemon.worker.submit(self.daemon.recover)
         for record in data_records(self.b._pool):
             lease = getattr(record, 'data_lease', None)
