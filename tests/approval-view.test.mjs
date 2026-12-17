@@ -33,3 +33,11 @@ test('a reusable Pi approval displays plain command text in either language', ()
     assert.equal(legacy.sections.length, 2);
   }
 });
+
+test('download confirmations use translated prose only for confirm', () => {
+  assert.deepEqual(present({method:'confirm',dataQaDownload:true}), {
+    structured:true, sections:[{label:'',text:'问数需要的引擎和向量模型将通过「本地能力管理」下载。下载完成后，这个对话就能用问数处理表格。',mono:false,translate:true}]
+  });
+  for (const method of ['input','editor','select'])
+    assert.deepEqual(present({method,dataQaDownload:true}), {structured:false});
+});

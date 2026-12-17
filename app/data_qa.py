@@ -395,6 +395,30 @@ class DataQA:
     def active(self, record):
         return SUPPORTED and self.cowork.profiles.get(record.cowork, {}).get('typeId') == 'data'
 
+    def respond(self, record, generation, *, check_only):
+        process = record.process
+        response = self.enable(record, generation, check_only=check_only)
+
+        def reply(value):
+            self.b._write_pi({'type': 'data_qa_response', 'id': generation, **value}, record)
+
+        if 'descriptor' not in response:
+            reply(response)
+            return
+        grant = record.data_grant
+        def complete():
+            if self.b._closing or record.data_grant is not grant or record.data_generation != generation:
+                return
+            if record.process is not process or record.cancelled or record.phase != 'running':
+                release(record)
+                return
+            if grant[-1].exception():
+                self.reset(record)
+                reply({'reason': 'unavailable'})
+                return
+            reply(response)
+        grant[-1].add_done_callback(lambda _: QTimer.singleShot(0, self.cowork, complete))
+
     def enable(self, record, generation, *, check_only=False):
         if not SUPPORTED:
             return {'reason': 'unsupported_platform'}
@@ -446,6 +470,8 @@ class DataQA:
         return True
 
     def before_turn(self, record, provider, model):
+        if self._daemon:
+            self.daemon.worker.submit(self.daemon.recover)
         lease = getattr(record, 'data_lease', None)
         if (not lease or self.b.store.data['agent'].get('safeMode') or
                 (record.provider, record.model) != (provider, model) or

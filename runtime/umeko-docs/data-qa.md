@@ -41,7 +41,7 @@
 3. **查看已有数据**：`mcp__data_qa__list_data` 列出当前对话里的数据和对应的 `source`。文件名相同时，用 `source` 指定。
 4. **提问**：调用 `mcp__data_qa__ask`，`question` 填用户的问题；有多份数据时填 `source`。
    - 返回 `clarification` 时，把问题转给用户，再用同一个 `run_id` 和用户的回答继续提问。
-   - 返回 `answer`、`sql`、`csv` 时，把答案和 SQL 告诉用户，并用 `submit_to_chatbox` 把 CSV 文件交给用户。`sql` 和 `csv` 可能为空。
+   - 返回 `answer`、`sql`、`csv` 时，把答案和 SQL 告诉用户，并用 `submit_to_chatbox` 把 CSV 文件交给用户。传入简短、能说明内容的 title，例如「各地区销售额明细」。`sql` 和 `csv` 可能为空。
    - 数据还没准备好时，返回的是状态；等准备完成后再问。
 
 只根据工具返回的结果回答，不要编造数字。用户要图表或 Excel 工作簿时，用现有的文件和 Office 工具，基于导出的 CSV 制作。

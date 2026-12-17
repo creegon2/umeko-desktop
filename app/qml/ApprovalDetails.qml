@@ -24,7 +24,7 @@ ColumnLayout {
             TextArea {
                 objectName: "approvalSectionText_" + section.index
                 Layout.fillWidth: true
-                text: section.modelData.text
+                text: section.modelData.translate ? I18n.t(section.modelData.text) : section.modelData.text
                 readOnly: true; selectByMouse: true; wrapMode: TextArea.Wrap
                 textFormat: TextEdit.PlainText
                 color: Theme.ink

@@ -12,7 +12,9 @@ Popup {
     modal: false; focus: true; padding: 24
     width: Math.min(650, parent.width - 60)
     // Readable requests size to their content; free-form ones keep the old box.
-    height: root.view.structured ? Math.min(implicitHeight, 560, parent.height - 80) : Math.min(490, parent.height - 80)
+    height: root.approvalBackend.pendingApproval.method === "confirm" ? Math.min(
+        Math.max(root.approvalBackend.pendingApproval.dataQaDownload ? 208 : 0, implicitHeight),
+        560, parent.height - 80) : Math.min(490, parent.height - 80)
     visible: root.approvalBackend.pendingApproval.id !== undefined
     x: (parent.width - width) / 2; y: (parent.height - height) / 2
     closePolicy: Popup.NoAutoClose
@@ -41,7 +43,8 @@ Popup {
         ScrollView {
             visible: root.approvalBackend.pendingApproval.method === "confirm" && root.view.structured !== true
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-            TextArea { text: root.approvalBackend.pendingApproval.dataQaDownload ? I18n.t("问数需要的引擎和向量模型将通过「本地能力管理」下载。下载完成后，这个对话就能用问数处理表格。") : root.approvalBackend.pendingApproval.detail || ""; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.family: "Consolas"; readOnly: true; selectByMouse: true; wrapMode: TextArea.Wrap; padding: 14
+            contentWidth: availableWidth
+            TextArea { text: root.approvalBackend.pendingApproval.detail || ""; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.family: "Consolas"; readOnly: true; selectByMouse: true; wrapMode: TextArea.Wrap; padding: 14
                 background: Rectangle { color: Theme.bg; radius: 7; border.color: Theme.line }
             }
         }

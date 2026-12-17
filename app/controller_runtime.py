@@ -828,8 +828,7 @@ class PiControllerMixin:
             qa = self._cowork.data_qa
             generation = event.get('id')
             if kind == 'data_qa_request':
-                self._write_pi({'type': 'data_qa_response', 'id': generation,
-                                **qa.enable(record, generation, check_only=event.get('checkOnly') is True)}, record)
+                qa.respond(record, generation, check_only=event.get('checkOnly') is True)
             elif generation and generation == getattr(record, 'data_generation', None):
                 if kind == 'data_qa_rollback':
                     qa.reset(record)

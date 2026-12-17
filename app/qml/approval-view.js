@@ -19,6 +19,8 @@ function pi(request) {
 }
 
 function present(request) {
+    if (request && request.method === "confirm" && request.dataQaDownload === true)
+        return { structured: true, sections: [{ label: "", text: "问数需要的引擎和向量模型将通过「本地能力管理」下载。下载完成后，这个对话就能用问数处理表格。", mono: false, translate: true }] }
     request = request || {}
     if (request.method !== "confirm") return {structured: false}
     return pi(request) || {structured: false}
