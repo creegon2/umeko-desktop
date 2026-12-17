@@ -1091,23 +1091,24 @@
       "id": "data-qa-engine",
       "capability": "data-qa",
       "kind": "engines",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "names": [
         "数据问答引擎",
         "Data Q&A engine"
       ],
       "variants": {
         "windows-x64": {
-          "bytes": 159488285,
-          "sha256": "9b0f6795dc17ce7276379e29a704d6d91dda5adc5a3c78e84472aae5454fbe73",
+          "bytes": 125897280,
+          "sha256": "10bbc7efe6da497cd0d93def3ffbd1d6de9679eb12134519d17e8cee9fcb28dc",
           "format": "zip",
-          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.1.0/rubik-0.1.0-windows-x64.zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.2.0/rubik-0.2.0-windows-x64.zip",
           "paths": {
             "engine": "rubik/rubik.exe"
           },
           "executable": [
             "engine"
-          ]
+          ],
+          "mirrors": []
         }
       }
     },
@@ -1130,7 +1131,8 @@
             "weights": "bge-base-zh-v1.5",
             "model": "bge-base-zh-v1.5/model.onnx",
             "tokenizer": "bge-base-zh-v1.5/tokenizer.json"
-          }
+          },
+          "mirrors": []
         }
       }
     }

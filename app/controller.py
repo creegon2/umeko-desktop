@@ -3748,6 +3748,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._side_chat.close()
         self._proxy_usage_timer.stop()
         self._pool.close()
+        self._cowork.data_qa.close()
         self._remote_service.close()
         self._task_records.close()
         if self.public_server:

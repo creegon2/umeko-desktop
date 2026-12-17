@@ -343,6 +343,8 @@ class UmekoControl(QObject):
 
     def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
         b = self.b
+        if operation == 'vision.configure' and caller and caller.cowork and b.cowork.image_paths_only(caller):
+            raise ValueError('Quick OCR cannot change global vision settings')
         if operation in ('reminders.manage', 'desktop_pet.reminder'):
             return b.desktopPlugins.reminders.call(caller,args)
         if operation == 'desktop_pet.send_to_user':
@@ -577,6 +579,10 @@ class UmekoControl(QObject):
                     if target.subagents_active:
                         raise ValueError("Session still has active subagents")
                     target.stale = True
+                if getattr(target, 'data_grant', None) or getattr(target, 'data_lease', None):
+                    from .data_qa import release
+                    release(target)
+                    b._pool.retire(target)
                 target.provider, target.model = args['provider'], args['model']
                 b._reconcile_reasoning(target)
                 target.context_usage = {}

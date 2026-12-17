@@ -468,7 +468,8 @@ class LocalCapabilities(QObject):
                 options = route(next(row['source']['url'] for row in rows if row['state'] not in READY))
                 if not options.get('ok'):
                     raise ValueError('Could not resolve the download route')
-                connection = {'proxy': options.get('proxy', ''), 'caFile': options.get('caFile') or None}
+                field = 'systemProxy' if options.get('mode') == 'system' else 'proxy'
+                connection = {field: options.get('proxy', ''), 'caFile': options.get('caFile') or None}
             if report:
                 report({row['id']: {'state': 'queued', 'total': row['source']['bytes'],
                                     'bytes': row.get('partialBytes', 0)}
@@ -488,7 +489,9 @@ class LocalCapabilities(QObject):
                     if self._cancel_transfer and self._cancel_transfer.is_set():
                         raise ValueError('已暂停，下次会从中断的位置继续下载。')
                     options['cancel'] = self._cancel_transfer
-                proxy = ''
+                proxy = options.get('systemProxy', '')
+                if 'systemProxy' in options:
+                    options['preferDirect'] = preferred_routes.get(proxy) == 'direct'
                 if route is None:
                     proxy = system_proxy(row['source']['url'])
                     options.update(systemProxy=proxy, preferDirect=preferred_routes.get(proxy) == 'direct')
@@ -695,9 +698,7 @@ class LocalCapabilities(QObject):
                 identifier, root, route=route, publish=False, report=report), operation=operation)
         if operation == 'remove':
             row = self._rows.get(identifier, {})
-            if row.get('capability') == 'data-qa':
-                from .data_qa import retire_idle
-                retire_idle(self.b._pool)
+            finish = self._data_retirement() if row.get('capability') == 'data-qa' else None
             if not row.get('removable') or row['capability'] == 'provider-package':
                 raise ValueError('只能删除此资产库安装的组件')
             spec = PROVIDERS.get(row['capability'])
@@ -711,8 +712,11 @@ class LocalCapabilities(QObject):
                 raise ValueError('本地能力正在使用，请等待当前调用结束')
             if identifier in STARTUP_SPEECH.get(row['capability'], ()):
                 self._cancel_startup_speech(row['capability'])
-            return self._start(identifier, lambda root: {
-                'asset': self._request(root, 'remove', id=identifier), 'removed': identifier}, operation=operation,
+            def remove(root):
+                if finish:
+                    finish()
+                return {'asset': self._request(root, 'remove', id=identifier), 'removed': identifier}
+            return self._start(identifier, remove, operation=operation,
                 pause=(account,) if account else ())
         arguments = {'id': identifier}
         if operation == 'import':
@@ -814,6 +818,28 @@ class LocalCapabilities(QObject):
         finally:
             staged.unlink(missing_ok=True)
 
+    def _data_retirement(self):
+        from .data_qa import retire_idle
+        pool = getattr(self.b, '_pool', None)
+        qa = getattr(getattr(self.b, 'cowork', None), 'data_qa', None)
+        if not pool:
+            return lambda: None
+        retire_idle(pool)
+        from threading import Event
+        exits = []
+        for process in tuple(getattr(pool, 'retiring', ())):
+            event = Event()
+            process.finished.connect(lambda *_, e=event: e.set())
+            if process.state() != process.ProcessState.NotRunning:
+                exits.append(event)
+
+        def finish():
+            if any(not event.wait(8) for event in exits):
+                raise ValueError('会话进程尚未退出，未更改组件库')
+            if qa:
+                qa.retire_daemon()
+        return finish
+
     def change_root(self, path):
         if self.busy or self._migration.get('state') == 'waiting':
             raise ValueError('本地能力正在处理另一项操作 / Another asset operation is in progress')
@@ -821,7 +847,9 @@ class LocalCapabilities(QObject):
         self._migration = {}
         self.migrationChanged.emit()
 
+        finish = self._data_retirement()
         def select(_source):
+            finish()
             with self._lock:
                 snapshot = self._request(target, 'initialize')
                 self._save_root(snapshot, target)
@@ -848,6 +876,7 @@ class LocalCapabilities(QObject):
                 validate_library_target(self._root, target)
                 self._interrupt(tuple(key for key in self._managed_accounts().values()
                                       if self._activity(key) == 'running'))
+            self._finish_data = self._data_retirement()
             self._migration = {'target': str(target), 'source': self.root}
             self._migration_progress('waiting', 0)
             self._advance_migration()
@@ -892,6 +921,7 @@ class LocalCapabilities(QObject):
         target = Path(self._migration['target'])
 
         def move(source):
+            self._finish_data()
             with self._lock:
                 return move_library(source, target, self._catalog_snapshot(source), self._request,
                                     self._save_root, self.migrationProgress.emit)

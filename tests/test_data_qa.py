@@ -33,7 +33,7 @@ class DataQA(unittest.TestCase):
         catalog = json.loads((ROOT/'native/local-capabilities/catalog.json').read_text('utf8'))
         pair = [a for a in catalog['assets'] if a['capability']=='data-qa']
         self.assertEqual([a['id'] for a in pair], ['data-qa-engine', 'data-qa-bge-base-zh'])
-        self.assertEqual([next(iter(a['variants'].values()))['bytes'] for a in pair],[159488285,77244262])
+        self.assertEqual([next(iter(a['variants'].values()))['bytes'] for a in pair],[125897280,77244262])
         self.assertEqual(pair[0]['variants']['windows-x64']['paths']['engine'],'rubik/rubik.exe')
         self.assertEqual(pair[1]['variants']['all']['paths']['weights'],'bge-base-zh-v1.5')
 
@@ -125,12 +125,14 @@ class DataQA(unittest.TestCase):
             self.assertTrue(env['RUBIK_CHAT_URL'].endswith('/v1'))
             self.assertFalse(Path(env['RUBIK_HOME']).is_relative_to(store.default_workspace))
             self.assertTrue(Path(env['RUBIK_EXPORT_DIR']).parent.parent.samefile(store.default_workspace))
-            self.assertEqual(Path(env['RUBIK_EXPORT_DIR']).name, Path(env['RUBIK_HOME']).name)
+            self.assertEqual(Path(env['RUBIK_EXPORT_DIR']).name, env['UMEKO_DATA_SESSION_ID'])
             self.assertEqual(role.paths(r)[1],Path(env['RUBIK_HOME']))
             data_qa.release(r)
             self.assertIsNone(server.data_grants.resolve(env['RUBIK_CHAT_KEY']))
             r.id='second'
-            self.assertNotEqual(role.paths(r)[1],Path(env['RUBIK_HOME']))
+            self.assertEqual(role.paths(r)[1],Path(env['RUBIK_HOME']))
+            self.assertNotEqual(role.paths(r)[0], env['UMEKO_DATA_SESSION_ID'])
+            self.assertEqual(env['RUBIK_SHARED_MODE'], '1')
             with patch('app.data_qa.EXPORT_LIMIT',1):
                 fallback=role.descriptor(r)['env']
                 self.assertEqual(fallback['UMEKO_STAGE_EXPORT'],'1')
@@ -204,7 +206,7 @@ class DataQA(unittest.TestCase):
                 self.assertEqual(Path(planned['weights']).name,'bge-base-zh-v1.5')
                 self.assertFalse(Path(planned['engine']).exists())
             required=request_assets(ROOT,root,'data-qa-space',binary=binary)['required']
-            self.assertEqual(required, (236732547*33+9)//10)
+            self.assertEqual(required, (203141542*33+9)//10)
             csv=root/'input.csv'
             csv.write_bytes(b'region,amount\nA,9\n')
             self.assertTrue(check(csv)['ok'])
@@ -472,7 +474,7 @@ class TicketRegressions(unittest.TestCase):
                 rec=NS(id='new',workspace='')
                 key,home,exports=qa.paths(rec)
                 self.assertEqual(key,'2'*12)
-                self.assertEqual(home.name,exports.name)
+                self.assertEqual((home.name,exports.name),('shared',key))
                 self.assertEqual(qa.paths(rec)[0],key)
                 self.assertEqual(qa.paths(NS(id='old',workspace=''))[0],'a'*32)
                 store.save.assert_called_once()
