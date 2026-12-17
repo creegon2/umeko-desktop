@@ -16,6 +16,7 @@ SUPPORTED = sys.platform == 'win32' and sysconfig.get_platform() == 'win-amd64'
 # measured by the engine side, 2026-12-16; the bridge's START_ERROR is the final guard
 HOME_LIMIT, ENGINE_LIMIT, WEIGHTS_LIMIT, EXPORT_LIMIT = 104, 157, 244, 200
 HB_HOME_LIMIT = 94
+PATH_ERROR = '问数的数据或组件文件夹路径太长，Windows 无法创建需要的文件。请在 Umeko Desktop 设置的「Umeko 数据缓存目录」里把数据目录迁移到路径更短的文件夹（例如 C:\\Umeko）；如果另行设置过「本地能力管理 → 存储位置」，请一并迁移到路径更短的文件夹，然后再试。'
 ASSETS = ('data-qa-engine', 'data-qa-bge-base-zh')
 SELECTORS = ('data-qa', *ASSETS)
 TOOLS = tuple('mcp__data_qa__' + name for name in ('add_data_file', 'data_status', 'list_data', 'ask'))
@@ -258,7 +259,7 @@ class DataQA:
                     raise ValueError('请先选择模型再发送，刚才的内容已保留。') from None
             record.data_refusal = self.path_problem(record, overview=overview)
             if record.data_refusal:
-                raise ValueError('path_too_long')
+                raise ValueError(PATH_ERROR)
             home = self.cowork.root / 'data-private' if overview else self.paths(record)[1]
             self.manager._request(self.manager._root, 'table-check', path=str(home),
                                   paths=[item['path'] for item in files])
@@ -335,7 +336,7 @@ class DataQA:
         if not getattr(record, 'data_requested', False) or not self.installed():
             return None
         if self.path_problem(record):
-            raise ValueError('path_too_long')
+            raise ValueError(PATH_ERROR)
         key, home, exports = self.paths(record)
         engine, weights = (self.manager.paths(a) for a in ASSETS)
         folder = Path(sys._MEIPASS) if hasattr(sys, '_MEIPASS') else self.b.root / 'build'

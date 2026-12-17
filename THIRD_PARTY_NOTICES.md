@@ -161,9 +161,9 @@ The CLI uses the Braille and moon activity frames and frame scheduling from [Kim
 
 ## Data Q&A optional assets
 
-[RubikSQL v0.0.2-pre](https://github.com/umekolab/umeko-rubiksql/releases/tag/v0.0.2-pre) (MIT), revision 2a986e7b807cb9834d006b0b125227d9b3a8a4b9. [Publisher inventory including individual file records](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.0.2-pre/inventory.json). Missing fields are unspecified by the publisher.
+[RubikSQL v0.1.0](https://github.com/umekolab/umeko-rubiksql/releases/tag/v0.1.0) (MIT), revision a81b3376834258d7a61cbb6ed49ca6cda3ed1744. [Publisher inventory including individual file records](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.1.0/inventory.json). Missing fields are unspecified by the publisher.
 
-- [data-qa-engine 0.0.2-pre](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.0.2-pre/rubik-0.0.2-pre-windows-x64.zip) SHA-256 f2a5fe83d89f2c49388a2d3a7992e3f72c8bdf421b5e2862cc3f4fe8bde57767
+- [data-qa-engine 0.1.0](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.1.0/rubik-0.1.0-windows-x64.zip) SHA-256 9b0f6795dc17ce7276379e29a704d6d91dda5adc5a3c78e84472aae5454fbe73
 - [data-qa-bge-base-zh 1.0.0](https://github.com/umekolab/umeko-rubiksql/releases/download/weights-bge-base-zh-v1.5-r1/bge-base-zh-v1.5-r1.zip) SHA-256 620da20987342cc62002a375c391eb378bbd966ad9e08e76fbd6b174cc7ffa33
 
-The engine archive includes CPython and its packaged Python and native dependencies. The embedding archive contains the BAAI bge-base-zh-v1.5 tokenizer and ONNX weights distributed via Xenova. The [release inventory](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.0.2-pre/inventory.json) lists component versions, sources, licenses and file-level records.
+The engine archive includes CPython and its packaged Python and native dependencies. The embedding archive contains the BAAI bge-base-zh-v1.5 tokenizer and ONNX weights distributed via Xenova. The [release inventory](https://github.com/umekolab/umeko-rubiksql/releases/download/v0.1.0/inventory.json) lists component versions, sources, licenses and file-level records.

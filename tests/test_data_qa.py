@@ -33,7 +33,7 @@ class DataQA(unittest.TestCase):
         catalog = json.loads((ROOT/'native/local-capabilities/catalog.json').read_text('utf8'))
         pair = [a for a in catalog['assets'] if a['capability']=='data-qa']
         self.assertEqual([a['id'] for a in pair], ['data-qa-engine', 'data-qa-bge-base-zh'])
-        self.assertEqual([next(iter(a['variants'].values()))['bytes'] for a in pair],[158591383,77244262])
+        self.assertEqual([next(iter(a['variants'].values()))['bytes'] for a in pair],[159488285,77244262])
         self.assertEqual(pair[0]['variants']['windows-x64']['paths']['engine'],'rubik/rubik.exe')
         self.assertEqual(pair[1]['variants']['all']['paths']['weights'],'bge-base-zh-v1.5')
 
@@ -204,7 +204,7 @@ class DataQA(unittest.TestCase):
                 self.assertEqual(Path(planned['weights']).name,'bge-base-zh-v1.5')
                 self.assertFalse(Path(planned['engine']).exists())
             required=request_assets(ROOT,root,'data-qa-space',binary=binary)['required']
-            self.assertEqual(required, (235835645*33+9)//10)
+            self.assertEqual(required, (236732547*33+9)//10)
             csv=root/'input.csv'
             csv.write_bytes(b'region,amount\nA,9\n')
             self.assertTrue(check(csv)['ok'])
@@ -254,7 +254,7 @@ class DataQA(unittest.TestCase):
                                capture_output=True, text=True, encoding='utf8')
         self.assertEqual(check.returncode, 1, check.stdout or check.stderr)
 
-        slots = [r'data\.(queued|busy|confirm\.(title|detail|button))', r'docs\.data-qa(\.(link|consent))?']
+        slots = [r'data\.(queued|busy|path_too_long|confirm\.(title|detail|button))', r'docs\.data-qa(\.(link|consent))?']
         for pattern, path in [(r'(^|[^[:alnum:]_])(' + '|'.join(slots) + r')([^[:alnum:]_]|$)', '.'),
                               (r'\.en"', 'app/qml/english.js')]:
             scan = subprocess.run(['git','grep','-n','-E',pattern,'--',path],cwd=ROOT,

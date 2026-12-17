@@ -1091,17 +1091,17 @@
       "id": "data-qa-engine",
       "capability": "data-qa",
       "kind": "engines",
-      "version": "0.0.2-pre",
+      "version": "0.1.0",
       "names": [
         "数据问答引擎",
         "Data Q&A engine"
       ],
       "variants": {
         "windows-x64": {
-          "bytes": 158591383,
-          "sha256": "f2a5fe83d89f2c49388a2d3a7992e3f72c8bdf421b5e2862cc3f4fe8bde57767",
+          "bytes": 159488285,
+          "sha256": "9b0f6795dc17ce7276379e29a704d6d91dda5adc5a3c78e84472aae5454fbe73",
           "format": "zip",
-          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.0.2-pre/rubik-0.0.2-pre-windows-x64.zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.1.0/rubik-0.1.0-windows-x64.zip",
           "paths": {
             "engine": "rubik/rubik.exe"
           },
