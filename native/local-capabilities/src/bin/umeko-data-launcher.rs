@@ -40,23 +40,35 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::create_dir_all(&exports);
     }
     std::fs::create_dir_all(&home)?;
-    // Pi may start a replacement while the previous transport is retiring.
-    // Serialize this one home, never unrelated conversations.
-    let lease = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(home.join("launcher.lock"))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    loop {
-        match lease.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50))
+    let _lease = if env::var("RUBIK_SHARED_MODE").as_deref() == Ok("1") {
+        let id = env::var("UMEKO_DATA_SESSION_ID")?;
+        anyhow::ensure!(
+            (12..=32).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        None
+    } else {
+        // Pi may start a replacement while the previous transport is retiring.
+        // Serialize this one home, never unrelated conversations.
+        let lease = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(home.join("launcher.lock"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        loop {
+            match lease.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(50))
+                }
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
         }
-    }
+        Some(lease)
+    };
     let wide = |s: &Path| {
         s.as_os_str()
             .encode_wide()
@@ -83,6 +95,14 @@ fn main() -> anyhow::Result<()> {
     // SAFETY: Windows only, before spawning the child or the input thread.
     unsafe {
         env::set_var("NO_PROXY", bypass.join(","));
+        for name in [
+            "OPENBLAS_NUM_THREADS",
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        ] {
+            env::set_var(name, "1");
+        }
     }
     let mut cmd = wide(Path::new(&format!("\"{}\"", exe.display())));
     let (child_in, mut input) = io::pipe()?;
@@ -256,6 +276,22 @@ fn publish_once(
                     );
                     let src = src.canonicalize()?;
                     let root = home.canonicalize()?;
+                    if std::env::var("RUBIK_SHARED_MODE").as_deref() == Ok("1") {
+                        let id = std::env::var("UMEKO_DATA_SESSION_ID")?;
+                        anyhow::ensure!(
+                            src.extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+                        );
+                        if exports
+                            .canonicalize()
+                            .is_ok_and(|dest| Some(dest.as_path()) == src.parent())
+                        {
+                            return Ok(());
+                        }
+                        anyhow::ensure!(
+                            src.parent() == Some(root.join("exports").join(id).as_path())
+                        );
+                    }
                     if !src
                         .ancestors()
                         .any(|dir| dir.as_os_str().eq_ignore_ascii_case(root.as_os_str()))

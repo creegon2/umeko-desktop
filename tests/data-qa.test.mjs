@@ -164,8 +164,10 @@ test('data notices remain redacted after unregister',()=>{
   const code=readFileSync(new URL('../runtime/bridge.mjs',import.meta.url),'utf8');
   const api=Function(code.slice(code.indexOf('const dataSecrets ='),code.indexOf('let mcpEntries ='))+
     'return {rememberData,safeNotice}')();
-  const row=api.rememberData(dataQaEntry({env:{RUBIK_HOME:'private-dir',RUBIK_CHAT_KEY:'private-key'}}));
+  const row=api.rememberData(dataQaEntry({env:{RUBIK_HOME:'private-dir',RUBIK_CHAT_KEY:'private-key',RUBIK_SESSION_TOKEN:'session-key'}}));
   delete row.config.env;
+  assert.equal(api.safeNotice('session-key'),'••••');
+  assert.match(code,/onCleanupError: .*safeNotice/);
   assert.equal(api.safeNotice('late private-key private-dir'),'late •••• ••••');
 });
 

@@ -32,7 +32,7 @@ pub struct Route {
 
 pub fn fetch(
     routes: &[Route],
-    url: &Url,
+    urls: &[Url],
     path: &Path,
     total: u64,
     progress: impl Fn(&str, u64, u64, &str),
@@ -44,8 +44,11 @@ pub fn fetch(
         .enable_all()
         .build()?;
     let mut failures = Vec::new();
-    for (index, route) in routes.iter().enumerate() {
-        let alternate = index + 1 < routes.len();
+    let candidates = urls
+        .iter()
+        .flat_map(|url| routes.iter().map(move |route| (url, route)));
+    for (index, (url, route)) in candidates.enumerate() {
+        let alternate = index + 1 < routes.len() * urls.len();
         let failure = match &route.client {
             Ok(client) => {
                 match runtime.block_on(fetch_on_route(
@@ -170,6 +173,12 @@ async fn fetch_on_route(
             resume = false;
             failure = format!("HTTP {}", status.as_u16());
             continue;
+        } else if alternate
+            && (status.is_server_error()
+                || matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
+        {
+            failure = format!("HTTP {status}");
+            break;
         } else if status.is_server_error()
             || matches!(
                 status,
@@ -177,16 +186,6 @@ async fn fetch_on_route(
             )
         {
             failure = format!("HTTP {}", status.as_u16());
-            if alternate
-                && matches!(
-                    status,
-                    StatusCode::BAD_GATEWAY
-                        | StatusCode::SERVICE_UNAVAILABLE
-                        | StatusCode::GATEWAY_TIMEOUT
-                )
-            {
-                break;
-            }
             continue;
         } else {
             bail!("HTTP {status}");
@@ -316,9 +315,15 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("asset.part");
         let stages = std::cell::RefCell::new(Vec::new());
-        fetch(&[direct()], &url, &path, 10, |state, bytes, _, _| {
-            stages.borrow_mut().push((state.to_string(), bytes));
-        })?;
+        fetch(
+            &[direct()],
+            std::slice::from_ref(&url),
+            &path,
+            10,
+            |state, bytes, _, _| {
+                stages.borrow_mut().push((state.to_string(), bytes));
+            },
+        )?;
         let requests = requests.join().unwrap()?;
         assert!(!requests[0].contains("range:"));
         assert!(requests[1].contains("range: bytes=4-"));
@@ -335,7 +340,13 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("asset.part");
         fs::write(&path, b"1234")?;
-        fetch(&[direct()], &url, &path, 10, |_, _, _, _| {})?;
+        fetch(
+            &[direct()],
+            std::slice::from_ref(&url),
+            &path,
+            10,
+            |_, _, _, _| {},
+        )?;
         assert!(requests.join().unwrap()?[0].contains("range: bytes=4-"));
         assert_eq!(fs::read(path)?, b"1234567890");
         Ok(())
@@ -353,13 +364,28 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("asset.part");
         let routes = [direct()];
-        assert!(fetch(&routes, &url, &path, 10, |_, _, _, _| {}).is_err());
+        assert!(
+            fetch(
+                &routes,
+                std::slice::from_ref(&url),
+                &path,
+                10,
+                |_, _, _, _| {}
+            )
+            .is_err()
+        );
         assert!(requests.join().unwrap()?[2].contains("range: bytes=4-"));
         assert_eq!(fs::read(&path)?, b"1234");
         let (new_url, resumed) = server(&[
             "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\n567890",
         ])?;
-        fetch(&routes, &new_url, &path, 10, |_, _, _, _| {})?;
+        fetch(
+            &routes,
+            std::slice::from_ref(&new_url),
+            &path,
+            10,
+            |_, _, _, _| {},
+        )?;
         assert!(resumed.join().unwrap()?[0].contains("range: bytes=4-"));
         assert_eq!(fs::read(path)?, b"1234567890");
         Ok(())
@@ -389,11 +415,17 @@ mod tests {
         let path = folder.path().join("asset.part");
         let stages = std::cell::RefCell::new(Vec::new());
         assert_eq!(
-            fetch(&routes, &url, &path, 10, |state, bytes, _, route| {
-                stages
-                    .borrow_mut()
-                    .push((state.to_string(), bytes, route.to_string()));
-            })?,
+            fetch(
+                &routes,
+                std::slice::from_ref(&url),
+                &path,
+                10,
+                |state, bytes, _, route| {
+                    stages
+                        .borrow_mut()
+                        .push((state.to_string(), bytes, route.to_string()));
+                }
+            )?,
             Some("direct")
         );
         assert!(proxy_requests.join().unwrap()?[1].contains("range: bytes=4-"));
@@ -427,15 +459,65 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let path = folder.path().join("asset.part");
         let stages = std::cell::RefCell::new(Vec::new());
-        let error = fetch(&routes, &url, &path, 10, |_, _, _, route| {
-            stages.borrow_mut().push(route.to_string());
-        })
+        let error = fetch(
+            &routes,
+            std::slice::from_ref(&url),
+            &path,
+            10,
+            |_, _, _, route| {
+                stages.borrow_mut().push(route.to_string());
+            },
+        )
         .unwrap_err();
         assert!(error.to_string().contains("HTTP 407"));
         assert_eq!(stages.into_inner(), ["system-proxy"]);
         assert!(
             proxy_requests.join().unwrap()?[0].starts_with("connect asset.example.invalid:443")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mirrors_resume_and_validate_content() -> Result<()> {
+        for status in [502, 404, 403, 0] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("asset.part");
+            std::fs::write(&path, b"1234")?;
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let primary = Url::parse(&format!("http://{}/asset", listener.local_addr()?))?;
+            let first = thread::spawn(move || -> Result<()> {
+                let (mut socket, _) = listener.accept()?;
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line)?;
+                if status == 0 {
+                    thread::sleep(Duration::from_millis(800));
+                } else {
+                    write!(
+                        socket,
+                        "HTTP/1.1 {status} Fail\r\nContent-Length: 0\r\n\r\n"
+                    )?;
+                }
+                Ok(())
+            });
+            let (mirror, requests) = server(&[
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\n567890",
+            ])?;
+            let route = Route {
+                client: Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_millis(400))
+                    .build(),
+                ..direct()
+            };
+            fetch(&[route], &[primary, mirror], &path, 10, |_, _, _, _| {})?;
+            first.join().unwrap()?;
+            assert!(requests.join().unwrap()?[0].contains("range: bytes=4-"));
+            let info = crate::copy_hashed(std::fs::File::open(path)?, std::io::sink(), 10)?;
+            assert_eq!(
+                info.sha256,
+                "c775e7b757ede630cd0aa1113bd102661ab38829ca52a6422ab782862f268646"
+            );
+        }
         Ok(())
     }
 }

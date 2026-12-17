@@ -352,7 +352,8 @@ class SessionFiles(QObject):
             if private is not None:
                 from .data_qa import remove_deleted_homes
                 try:
-                    remove_deleted_homes(private, homes, {row['id'] for row in result['deleted']})
+                    remove_deleted_homes(private, homes, {row['id'] for row in result['deleted']},
+                                         getattr(getattr(b.cowork, 'data_qa', None), 'daemon', None))
                 except OSError:
                     result['errors'].append({'error': '会话未能完全删除'})
             if (b.store.directory/'tasks.sqlite3').is_file():

@@ -45,6 +45,8 @@ struct Asset {
 
 #[derive(Deserialize, Serialize)]
 struct Source {
+    #[serde(default)]
+    mirrors: Vec<String>,
     url: String,
     sha256: String,
     bytes: u64,
@@ -375,7 +377,6 @@ impl Store<'_> {
             || saved.platform != platform
             || saved.sha256 != source.sha256
             || saved.bytes != source.bytes
-            || saved.url != source.url
         {
             bail!("Installed asset metadata does not match the catalog");
         }
@@ -499,8 +500,11 @@ impl Store<'_> {
         } else {
             let found = if downloading {
                 checked_path(self.root, &archive)?;
-                let url = Url::parse(&source.url)?;
-                if !release_url(&url) {
+                let urls = std::iter::once(&source.url)
+                    .chain(&source.mirrors)
+                    .map(|s| Url::parse(s))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !urls.iter().all(release_url) {
                     bail!("Invalid catalog download URL");
                 }
                 if asset.capability == "data-qa" {
@@ -508,7 +512,7 @@ impl Store<'_> {
                 }
                 download_route = download::fetch(
                     &download_routes(request)?,
-                    &url,
+                    &urls,
                     &archive,
                     source.bytes,
                     progress,
@@ -947,7 +951,11 @@ fn download_routes(request: &Request) -> Result<Vec<download::Route>> {
         return Ok(if proxy.is_empty() {
             vec![direct()]
         } else {
-            vec![route("configured-proxy", "指定代理", Some(proxy))]
+            vec![route(
+                "configured-proxy",
+                "指定代理",
+                Some(&proxy.replacen("socks5://", "socks5h://", 1)),
+            )]
         });
     }
     if let Some(proxy) = request.system_proxy.as_deref() {
@@ -1103,7 +1111,9 @@ mod tests {
             assert!(matches!(asset.kind.as_str(), "engines" | "weights"));
             assert_eq!(asset.version.split('.').count(), 3);
             for source in asset.variants.values() {
-                assert!(release_url(&Url::parse(&source.url)?));
+                for url in std::iter::once(&source.url).chain(&source.mirrors) {
+                    assert!(release_url(&Url::parse(url)?));
+                }
                 assert_eq!(source.sha256.len(), 64, "{}", source.url);
                 assert!(
                     source
@@ -1160,6 +1170,16 @@ mod tests {
             platform: platform(),
         };
         let installed = store.install(&catalog.previous_assets[0], &request)?;
+        let asset = &catalog.previous_assets[0];
+        let mut relocated: Source =
+            serde_json::from_value(serde_json::to_value(&asset.variants["all"])?)?;
+        relocated.url.push_str("?mirror");
+        assert_eq!(
+            store.installed_record(asset, "all", &relocated)?.url,
+            asset.variants["all"].url
+        );
+        relocated.bytes += 1;
+        assert!(store.installed_record(asset, "all", &relocated).is_err());
         let rows = store.list(&catalog)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["version"], "0.2.0");
@@ -1243,6 +1263,7 @@ mod tests {
         };
         let digest = copy_hashed(&b"valid model"[..], io::sink(), 11)?;
         let source = Source {
+            mirrors: vec![],
             url: "https://github.com/example/example/releases/download/v1/test.onnx".into(),
             sha256: digest.sha256.clone(),
             bytes: digest.bytes,

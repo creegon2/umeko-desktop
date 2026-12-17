@@ -237,7 +237,7 @@ function createBridgeSandboxMcp(loadConfig) {
     createTransport: createDefaultTransport,
     resolveEntry: preparedMcpServer,
     registerCleanup: registerSessionResourceCleanup,
-    onCleanupError: error => emit({ type: "notice", message: String(error) }),
+    onCleanupError: error => emit({ type: "notice", message: safeNotice(String(error)) }),
     async prepareTransport(server, work, auth, signal) {
       const { policy } = await waitForWindowsSandbox(signal, { file: server.config.command });
       if (policy?.enabled) {
@@ -518,8 +518,8 @@ const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1
 // Late transport errors may arrive after Pi has dropped the registration.
 const dataSecrets = new Set();
 function rememberData(entry) {
-  const {RUBIK_HOME, RUBIK_HB_HOME, RUBIK_CHAT_KEY} = entry.config.env;
-  for (const value of [RUBIK_HOME, RUBIK_HB_HOME, RUBIK_CHAT_KEY]) {
+  const {RUBIK_HOME, RUBIK_HB_HOME, RUBIK_CHAT_KEY, RUBIK_SESSION_TOKEN} = entry.config.env;
+  for (const value of [RUBIK_HOME, RUBIK_HB_HOME, RUBIK_CHAT_KEY, RUBIK_SESSION_TOKEN]) {
     if (value) dataSecrets.add(value);
   }
   return entry;

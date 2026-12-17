@@ -550,7 +550,7 @@ class PiControllerMixin:
             vision_enabled = bool(images and self.gateway.supports_vision(model, provider))
         data = getattr(self._cowork, 'data_qa', None)
         if data and data.active(record):
-            if not data.guard(record, attachments, provider, model, text):
+            if not data.guard(record, attachments, provider, model, text) or not data.ready_for_send(record, text, attachments):
                 return False
         if images and not vision_enabled and not self._can_analyze_attachments(model, provider):
             images = []

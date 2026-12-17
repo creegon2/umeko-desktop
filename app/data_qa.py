@@ -1,5 +1,11 @@
 """Host bindings for the Windows data card and its per-conversation MCP lease."""
 import os
+import json
+import secrets
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection, HTTPException
 import re
 import shutil
 import stat
@@ -22,7 +28,7 @@ TOOLS = tuple('mcp__data_qa__' + name for name in ('add_data_file', 'data_status
 PROMPT = """Act as a data specialist. For table lookups, totals, filters and detail exports, proactively use the built-in data_qa tools. Submit every attached table by absolute path
 to add_data_file. An acknowledgement is not readiness. Wait for data_status to report readiness before ask.
 For existing sources consult list_data. Resolve ambiguous source choices with the user. Never invent results.
-Include the exact SQL and deliver the full returned CSV with submit_to_chatbox. Use Office skills for charts
+Include the exact SQL and deliver the full returned CSV with submit_to_chatbox, passing a concise descriptive title (e.g. 各地区销售额明细). Use Office skills for charts
 and workbook deliverables. Never open the private engine state or print its settings."""
 
 
@@ -51,7 +57,7 @@ def learning_status(record, event):
     record.data_learning = pending
 
 
-def remove_deleted_homes(root, homes, deleted):
+def remove_deleted_homes(root, homes, deleted, daemon=None):
     # Snapshot metadata before deletion, then act only on successful deletions.
     def writable_retry(function, path, error):
         if not isinstance(error, PermissionError) or function not in (os.unlink, os.rmdir):
@@ -67,6 +73,8 @@ def remove_deleted_homes(root, homes, deleted):
         key = homes.get(sid)
         if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{12}(?:[0-9a-f]{20})?', key):
             continue
+        if daemon and key not in retained:
+            daemon.worker.submit(daemon.purge, key).result()
         folder = root / key
         if key in retained or not folder.exists() or folder.is_symlink() or folder.is_junction():
             continue
@@ -75,6 +83,11 @@ def remove_deleted_homes(root, homes, deleted):
 
 
 def release(record):
+    grant = getattr(record, 'data_grant', None)
+    if grant:
+        daemon, key, generation, _, _ = grant
+        record.data_grant = None
+        daemon.worker.submit(daemon.revoke, key, generation)
     record.data_learning = set()
     lease = getattr(record, 'data_lease', None)
     if lease:
@@ -85,7 +98,7 @@ def release(record):
 
 
 def data_records(pool):
-    return [r for r in tuple(pool.records.values()) if getattr(r, 'data_lease', None)
+    return [r for r in tuple(pool.records.values()) if getattr(r, 'data_lease', None) or getattr(r, 'data_grant', None)
             or (getattr(r, 'data_requested', False) and r.process)]
 
 
@@ -103,11 +116,194 @@ def retire_idle(pool):
         record.data_requested = False
 
 
+
+class DaemonProcess:
+    """Keep the process handle until the exit watcher has finished."""
+    def __init__(self, job, engine, home, env, secret):
+        import msvcrt
+        from .bash_job_windows import launch, environment_block
+        from .windows_job import close_handle
+        self.done = threading.Event()
+        reader, writer = os.pipe()
+        with os.fdopen(writer, 'wb') as pipe, os.fdopen(reader, 'rb'), open(os.devnull, 'wb') as sink:
+            handles = [msvcrt.get_osfhandle(fd) for fd in (reader, sink.fileno())]
+            for h in handles:
+                os.set_handle_inheritable(h, True)
+            info = launch({'args': [str(engine), 'daemon', '--host-managed', str(home)],
+                           'cwd': str(engine.parent)}, job, *handles, env=environment_block(env))
+            self.pid = info.pid
+
+            def watch():
+                from .bash_job_windows import wait_process
+                wait_process(info.process, 0xffffffff)
+                close_handle(info.process)
+                self.done.set()
+
+            threading.Thread(target=watch, daemon=True).start()
+            pipe.write(json.dumps({'admin_token': secret}).encode() + b'\n')
+
+    def poll(self):
+        return 1 if self.done.is_set() else None
+
+
+class SharedDataDaemon:
+    """Only the FIFO worker touches process state, grants or the purge journal."""
+    def __init__(self, home):
+        self.home = home
+        self.worker = ThreadPoolExecutor(1, thread_name_prefix='data-daemon')
+        self.active_tokens = {}
+        self.proc = self.job = self.port = self.admin = None
+        self.config = None
+        self.closed = threading.Event()
+
+    def request(self, method, path, body=None, timeout=5):
+        client = HTTPConnection('127.0.0.1', self.port, timeout=timeout)
+        try:
+            client.request(method, path, json.dumps(body) if body else None,
+                           {'Authorization': 'Bearer ' + self.admin, 'Content-Type': 'application/json'})
+            response = client.getresponse()
+            response.read()
+            if not 200 <= response.status < 300:
+                raise RuntimeError('问数服务请求失败')
+        finally:
+            client.close()
+
+    def live(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        if self.job is None:
+            return
+        from .bash_job_windows import cleanup
+        from .windows_job import close_handle
+        try:
+            if self.live() and self.port:
+                try:
+                    self.request('POST', '/retire', timeout=2)
+                    self.proc.done.wait(2)
+                except (OSError, RuntimeError, HTTPException):
+                    pass
+            if cleanup(self.job)['remaining']:
+                raise RuntimeError('问数服务未能完全退出')
+        finally:
+            close_handle(self.job)
+            self.proc = self.job = self.port = self.admin = None
+
+    def retire(self):
+        self.active_tokens.clear()
+        self.config = None
+        self.stop()
+
+    def monitor(self, proc):
+        proc.done.wait()
+        if not self.closed.is_set():
+            try:
+                self.worker.submit(self.recover, proc)
+            except RuntimeError:
+                pass
+
+    def recover(self, proc=None):
+        if (proc is None or proc is self.proc) and self.active_tokens and not self.live():
+            self.ensure(*self.config)
+
+    def ensure(self, engine, weights):
+        if self.live():
+            return
+        from .windows_job import create_kill_on_close_job
+        self.stop()
+        self.config = engine, weights
+        self.home.mkdir(parents=True, exist_ok=True)
+        env = {k:v for k,v in os.environ.items() if not k.upper().startswith('RUBIK_')}
+        bypass = ','.join(filter(None, [env.pop('NO_PROXY', ''), env.pop('no_proxy', ''), '127.0.0.1,localhost,::1']))
+        env['NO_PROXY'] = bypass  # CreateProcessW resolves both spellings case-insensitively.
+        try:
+            idle = int(env.get('UMEKO_DATA_QA_EMBED_IDLE_SECONDS', '180'))
+        except ValueError:
+            idle = 180
+        env.update(RUBIK_HOME=str(self.home), RUBIK_HB_HOME=str(self.home.parent / 'hb'),
+                   RUBIK_WEIGHTS=str(weights), RUBIK_EMBED_MODEL='bge-base-zh-v1.5',
+                   OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
+                   RUBIK_EMBED_IDLE_SECONDS=str(idle if idle > 0 else 180), RUBIK_DISABLE_STARTUP_WARM='1',
+                   RUBIK_KNOWLEDGE_CACHE_BUDGET_BYTES='134217728', RUBIK_KNOWLEDGE_CACHE_IDLE_S='300',
+                   RUBIK_KNOWLEDGE_CACHE_CAPACITY='4', RUBIK_STRICT_SOURCE_CHAT_MODEL='1',
+                   RUBIK_DISABLE_ASSIST_BACKFILL='1')
+        self.admin = secrets.token_urlsafe(32)
+        self.job = create_kill_on_close_job()
+        try:
+            self.proc = DaemonProcess(self.job, Path(engine), self.home, env, self.admin)
+            deadline = time.monotonic() + 45
+            while self.live() and not self.closed.is_set() and time.monotonic() < deadline:
+                try:
+                    info = json.loads((self.home / 'service.json').read_text('utf8'))
+                    if info.get('pid') == self.proc.pid and info.get('shared') and 30000 <= info['port'] < 40000:
+                        self.port = info['port']
+                        if not (self.home / 'pending-deletes.json').exists():
+                            self.request('GET', '/health', timeout=2)
+                            break
+                except (OSError, ValueError, KeyError, HTTPException):
+                    pass
+                self.proc.done.wait(.075)
+            else:
+                raise RuntimeError('问数服务启动失败')
+            for key, grant in self.active_tokens.items():
+                self.register(key, grant)
+            threading.Thread(target=self.monitor, args=(self.proc,), daemon=True).start()
+        except Exception:
+            self.stop()
+            raise
+
+    def register(self, key, grant):
+        gen, token, exports = grant
+        self.request('POST', '/admin/sessions', dict(session_id=key, token=token, export_dir=str(exports)), 30)
+        self.active_tokens[key] = grant
+
+    def activate(self, engine, weights, key, grant):
+        self.ensure(engine, weights)
+        self.register(key, grant)
+
+    def revoke(self, key, gen):
+        if self.active_tokens.get(key, (None,))[0] != gen:
+            return
+        del self.active_tokens[key]
+        if self.live():
+            try:
+                self.request('DELETE', f'/admin/sessions/{key}/token')
+            except (OSError, RuntimeError, HTTPException):
+                self.stop()
+                self.recover()
+
+    def purge(self, key):
+        self.active_tokens.pop(key, None)
+        if self.live():
+            try:
+                self.request('DELETE', f'/admin/sessions/{key}')
+                return
+            except (OSError, RuntimeError, HTTPException):
+                self.stop()
+        if self.home.exists():
+            path = self.home / 'pending-deletes.json'
+            queue = json.loads(path.read_text('utf8')) if path.exists() else []
+            if key not in queue:
+                queue.append(key)
+                tmp = path.with_suffix('.tmp')
+                tmp.write_text(json.dumps(queue), encoding='utf8')
+                tmp.replace(path)
+        self.recover()
+
+    def close(self):
+        self.closed.set()
+        try:
+            self.worker.submit(self.retire).result()
+        finally:
+            self.worker.shutdown()
+
+
 class DataQA:
     def __init__(self, cowork):
         self.cowork = cowork
         self.b = cowork.b
         self.manager = self.b.localCapabilities
+        self._daemon = None
         self.waiting = {}
         if SUPPORTED:
             self.manager.operationFinished.connect(self.finished)
@@ -116,7 +312,64 @@ class DataQA:
                 self.renewal.timeout.connect(self.renew_running)
                 self.renewal.start(300_000)
 
+    @property
+    def daemon(self):
+        if self._daemon is None:
+            self._daemon = SharedDataDaemon(self.cowork.root / 'data-private' / 'shared')
+        return self._daemon
+
+    def close(self):
+        if self._daemon:
+            self._daemon.close()
+
+    def retire_daemon(self):
+        self.daemon.worker.submit(self.daemon.retire).result()
+
+    def warm(self):
+        engine, weights = (self.manager.paths(a) for a in ASSETS)
+        return self.daemon.worker.submit(self.daemon.ensure, engine['engine'], weights['weights'])
+
+    def prepare_session(self, record):
+        key, _, exports = self.paths(record)
+        current = getattr(record, 'data_grant', None)
+        if current and current[1] == key:
+            return current
+        engine, weights = (self.manager.paths(a) for a in ASSETS)
+        gen, token = secrets.token_hex(16), secrets.token_urlsafe(32)
+        future = self.daemon.worker.submit(self.daemon.activate, engine['engine'], weights['weights'],
+                                           key, (gen, token, exports))
+        record.data_grant = self.daemon, key, gen, token, future
+        return record.data_grant
+
+    def ready_for_send(self, record, text, files):
+        if getattr(record, 'data_lease', None):
+            return True
+        grant = self.prepare_session(record)
+        future = grant[-1]
+        if future.done():
+            if future.exception():
+                release(record)
+                self.b.toast.emit('问数服务启动失败')
+                return False
+            return True
+        paths = tuple(item['path'] for item in files)
+        def resume():
+            if self.b._closing or getattr(record, 'data_grant', None) is not grant:
+                return
+            if future.exception():
+                release(record)
+                self.b.toast.emit('问数服务启动失败')
+            elif (record is self.b._view and record.draft.strip() == text
+                  and tuple(item['path'] for item in record.attachments) == paths):
+                self.b.send(text)
+            else:
+                release(record)
+        future.add_done_callback(lambda _: QTimer.singleShot(0, self.cowork, resume))
+        return False
+
     def renew_running(self):
+        if self._daemon:
+            self.daemon.worker.submit(self.daemon.recover)
         for record in data_records(self.b._pool):
             lease = getattr(record, 'data_lease', None)
             if lease and data_busy([record]):
@@ -130,12 +383,7 @@ class DataQA:
 
     def path_problem(self, record, *, overview=False):
         root = self.cowork.root / 'data-private'
-        meta = self.b.store.data.get('sessionMeta', {}).get(
-            getattr(record, 'id', '') or 'pending-' + record.key, {})
-        key = meta.get('dataQaId')
-        if overview or not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{12}(?:[0-9a-f]{20})?', key):
-            key = '0' * 12
-        if not path_fits(root / key, HOME_LIMIT) or not path_fits(root / 'hb', HB_HOME_LIMIT):
+        if not path_fits(root / "shared", HOME_LIMIT) or not path_fits(root / 'hb', HB_HOME_LIMIT):
             return 'path_too_long'
         engine, weights = (self.manager.paths(a) for a in ASSETS)
         if not (engine and weights):
@@ -160,7 +408,7 @@ class DataQA:
                     break
             meta['dataQaId'] = key
             self.b.store.save()
-        home = self.cowork.root / 'data-private' / key
+        home = self.daemon.home
         work = Path(record.workspace or self.b.store.default_workspace).resolve()
         projects = self.b.store.data.get('projects', [])
         workspaces = [work, *(r.workspace for r in self.b._pool.records.values() if r.workspace),
@@ -189,7 +437,8 @@ class DataQA:
             home = self.cowork.root / 'data-private' if overview else self.paths(record)[1]
             self.manager._request(self.manager._root, 'table-check', path=str(home),
                                   paths=[item['path'] for item in files])
-            if self.manager.activeOperation == 'remove' and self.manager.activeAsset in ASSETS:
+            if (self.manager.activeOperation in ('remove', 'moveRoot', 'setRoot')
+                    or getattr(self.manager, '_migration', {}).get('state') in ('waiting', 'scanning', 'copying', 'cleaning')):
                 raise ValueError('问数正在运行，请先停止相关对话再删除。')
             if not self.installed():
                 if intent is not None:
@@ -212,6 +461,8 @@ class DataQA:
                     if record.busy:
                         return False
                 record.data_requested = True
+            if isinstance(self.cowork, QObject):
+                self.warm()
             return True
         except (ValueError, RuntimeError, OSError) as error:
             self.b.toast.emit(str(error))
@@ -264,11 +515,13 @@ class DataQA:
         engine, weights = (self.manager.paths(a) for a in ASSETS)
         folder = Path(sys._MEIPASS) if hasattr(sys, '_MEIPASS') else self.b.root / 'build'
         launcher = folder / 'local-capabilities' / 'umeko-data-launcher.exe'
+        session_token = self.prepare_session(record)[3]
         server = self.b.private_server
         token = server.data_grants.issue(key, record.provider, record.model)
         record.data_lease = (server, key, token)
         return {'launcher': str(launcher), 'engine': engine['engine'], 'workspace': str(exports.parent.parent),
-                'env': {'RUBIK_HOME': str(home), 'RUBIK_HB_HOME': str(home.parent / 'hb'),
+                'env': {'RUBIK_SHARED_MODE': '1', 'UMEKO_DATA_SESSION_ID': key, 'RUBIK_SESSION_TOKEN': session_token,
+                        'RUBIK_HOME': str(home), 'RUBIK_HB_HOME': str(home.parent / 'hb'),
                         'RUBIK_EXPORT_DIR': str(exports),
                         'UMEKO_STAGE_EXPORT': '1' if not path_fits(exports, EXPORT_LIMIT) else '0',
                         'RUBIK_WEIGHTS': weights['weights'], 'RUBIK_EMBED_MODEL': 'bge-base-zh-v1.5',

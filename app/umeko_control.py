@@ -554,6 +554,10 @@ class UmekoControl(QObject):
                     if target.subagents_active:
                         raise ValueError("Session still has active subagents")
                     target.stale = True
+                if getattr(target, 'data_grant', None) or getattr(target, 'data_lease', None):
+                    from .data_qa import release
+                    release(target)
+                    b._pool.retire(target)
                 target.provider, target.model = args['provider'], args['model']
                 b._reconcile_reasoning(target)
                 target.context_usage = {}

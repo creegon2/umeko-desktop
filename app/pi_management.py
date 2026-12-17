@@ -725,6 +725,11 @@ class PiManagement(QObject):
         except (OSError, RuntimeError):
             c.store.data["agent"]["safeMode"] = old
             return c.toast.emit("恢复模式设置保存失败")
+        if enabled and (qa := getattr(getattr(c, '_cowork', None), 'data_qa', None)):
+            from .data_qa import data_busy, data_records, retire_idle
+            if not data_busy(data_records(c._pool)):
+                retire_idle(c._pool)
+                qa.daemon.worker.submit(qa.daemon.retire)
         c._restart_pi(); c.changed.emit()
         self.scan()
 

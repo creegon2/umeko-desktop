@@ -46,7 +46,9 @@ PidPopup {
         const data = groups.get("data-qa")
         if (data && (data.required.length !== 2 || data.required.some(item => item.state === "unsupported")))
             groups.delete("data-qa")
-        return Array.from(groups.values())
+        const order = Object.keys(packageNames)
+        return order.filter(id => groups.has(id)).map(id => groups.get(id))
+            .concat(Array.from(groups.values()).filter(group => !order.includes(group.id)))
     }
     readonly property var currentPackage: packages.find(group => group.id === packageId)
     readonly property var currentProvider: manager.providerRows.find(provider => provider.id === packageId)
@@ -124,7 +126,7 @@ PidPopup {
 
     function transferLabel(transfer, details) {
         const state = transfer.state
-        const route = transfer.route === "direct" ? I18n.t("直连") : I18n.t("系统代理")
+        const route = transfer.route === "direct" ? I18n.t("直连") : transfer.route === "configured-proxy" ? I18n.t("手动代理") : I18n.t("系统代理")
         const label = state === "switching-route" ? I18n.t("正在切换到%1…").replace("%1", route) : I18n.t(({
             queued: "排队中", removing: "等待删除或卸载", preparing: "正在准备下载…", connecting: "正在连接…",
             downloading: "下载中", retrying: "正在重新连接…", checking: "正在校验 SHA-256…",
