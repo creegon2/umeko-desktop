@@ -1,6 +1,8 @@
 import json
 import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from app.database_backend import DatabaseRunStream, PersonalBackend
@@ -58,11 +60,9 @@ class DatabaseStreamTests(unittest.TestCase):
     def test_personal_sse_uses_atomic_endpoint_last_event_id_and_long_timeout(self):
         backend = PersonalBackend(_Daemon(), lambda: {})
         stream = DatabaseRunStream(backend, "s", "r", lambda event: None, after=7)
-        backend._active_streams = {}
-        backend._active_streams[("s", "r")] = stream
         _Connection.instances.clear()
         with patch("app.database_backend.HTTPConnection", _Connection):
-            events = list(backend.subscribe_events("s", "r", 7))
+            events = list(backend.subscribe_events("s", "r", 7, stream))
         self.assertEqual(events[0]["seq"], 2)
         connection = _Connection.instances[0]
         self.assertEqual(connection.timeout, 60)
@@ -93,6 +93,47 @@ class DatabaseStreamTests(unittest.TestCase):
         self.assertTrue(stream.stopped.is_set())
         self.assertTrue(connection.closed)
         self.assertEqual(len(connection.sock.shutdown_calls), 1)
+
+    def test_loopback_sse_stop_interrupts_http10_reader(self):
+        started = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self):
+                started.set()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+                try:
+                    while True:
+                        time.sleep(0.05)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        daemon = type("Daemon", (), {
+            "endpoint": lambda _self: (server.server_port, "admin-token"),
+        })()
+        backend = PersonalBackend(daemon, lambda: {})
+        stream = DatabaseRunStream(backend, "s", "r", lambda event: None)
+        stream.start()
+        self.assertTrue(started.wait(2))
+        started_at = time.monotonic()
+        stream.stop()
+        stream.join(2)
+        elapsed = time.monotonic() - started_at
+        server.shutdown()
+        server.server_close()
+        self.assertFalse(stream.is_alive())
+        self.assertLess(elapsed, 1.0)
 
     def test_resumed_snapshot_is_terminal_and_does_not_spin(self):
         published = []

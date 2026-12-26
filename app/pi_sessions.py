@@ -504,8 +504,9 @@ class PiSessionPool(QObject):
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
         from .database import release
-        database = (getattr(record, 'database_manager', None)
-                    or getattr(record, '_database_manager', None))
+        owner = self.parent()
+        database = getattr(owner, 'database', None) if owner is not None else None
+        database = database or getattr(record, 'database_manager', None)
         streams = getattr(database, '_streams', None)
         if streams is not None:
             stream = streams.pop(record.key, None)

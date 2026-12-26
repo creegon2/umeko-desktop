@@ -74,7 +74,9 @@ class PersonalBackend:
     def get_run(self, sid, rid):
         return self.daemon.request('GET', run_path(sid, rid))
 
-    def subscribe_events(self, sid, rid, after):
+    def subscribe_events(self, sid, rid, after, stream=None):
+        if stream is not None and stream.stopped.is_set():
+            return
         endpoint = getattr(self.daemon, 'endpoint', None)
         if callable(endpoint):
             port, admin = endpoint()
@@ -83,9 +85,12 @@ class PersonalBackend:
             if port is None or admin is None:
                 raise RuntimeError('数据库服务未运行')
         client = HTTPConnection('127.0.0.1', port, timeout=60)
-        stream = getattr(self, '_active_streams', {}).get((sid, rid))
         if stream is not None:
             stream._set_connection(client)
+            if stream.stopped.is_set():
+                stream._clear_connection(client)
+                client.close()
+                return
         headers = {
             'Authorization': 'Bearer ' + admin,
             'Accept': 'text/event-stream',
@@ -171,9 +176,24 @@ class DatabaseRunStream(threading.Thread):
         self._connection = None
         self._connection_lock = threading.Lock()
 
+    @staticmethod
+    def _close_connection(connection):
+        sock = getattr(connection, 'sock', None)
+        if sock is not None:
+            try:
+                import socket
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        connection.close()
+
     def _set_connection(self, connection):
         with self._connection_lock:
-            self._connection = connection
+            stopped = self.stopped.is_set()
+            if not stopped:
+                self._connection = connection
+        if stopped:
+            self._close_connection(connection)
 
     def _clear_connection(self, connection):
         with self._connection_lock:
@@ -185,14 +205,7 @@ class DatabaseRunStream(threading.Thread):
         with self._connection_lock:
             connection = self._connection
         if connection is not None:
-            sock = getattr(connection, 'sock', None)
-            if sock is not None:
-                try:
-                    import socket
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-            connection.close()
+            self._close_connection(connection)
 
     @staticmethod
     def finished(snapshot):
@@ -200,20 +213,18 @@ class DatabaseRunStream(threading.Thread):
                 snapshot.get('status') == 'done' and not snapshot.get('auxiliary_pending'))
 
     def run(self):
-        streams = getattr(self.backend, '_active_streams', None)
-        if streams is None:
-            streams = self.backend._active_streams = {}
-        streams[(self.sid, self.rid)] = self
-        try:
-            self._run_loop()
-        finally:
-            streams.pop((self.sid, self.rid), None)
+        self._run_loop()
 
     def _run_loop(self):
         delay = 0.25
         while not self.stopped.is_set():
             try:
-                for event in self.backend.subscribe_events(self.sid, self.rid, self.after):
+                subscribe = self.backend.subscribe_events
+                if isinstance(self.backend, PersonalBackend):
+                    events = subscribe(self.sid, self.rid, self.after, self)
+                else:
+                    events = subscribe(self.sid, self.rid, self.after)
+                for event in events:
                     if self.stopped.is_set():
                         return
                     if event.get('run_id') != self.rid or event['seq'] <= self.after:
