@@ -30,6 +30,7 @@ class KnowledgeOperations(QObject):
 
     knowledgeChanged = Signal()
     knowledgePreviewChanged = Signal()
+    savedQuestionsChanged = Signal()
 
     def _init_knowledge(self):
         self._knowledge_rows = {}
@@ -38,6 +39,19 @@ class KnowledgeOperations(QObject):
         self._knowledge_preview = {}
         self._preview_grants = {}
         self._preview_tokens = {}
+        # Saved questions are deliberately local and cold-readable.  Import is
+        # kept lazy so the legacy knowledge tests can instantiate this mixin
+        # without a complete DatabaseManager backend.
+        self._saved_questions = None
+
+    def _saved_store(self):
+        if self._saved_questions is None:
+            from .database_saved import SavedQuestionStore
+            root = getattr(self, "private_root", None)
+            if root is None:
+                root = Path(getattr(getattr(self, "daemon", None), "home", "."))
+            self._saved_questions = SavedQuestionStore(root)
+        return self._saved_questions
 
     # ---- common scope and worker helpers ---------------------------------
     @staticmethod
@@ -80,7 +94,7 @@ class KnowledgeOperations(QObject):
         self.manager._request(self.manager._root, action, **kwargs)
 
     def _admin_work(self, scope, key, method, path, body=None, timeout=30, headers=None,
-                    workdir=None, workspace=None):
+                    workdir=None, workspace=None, operation=None):
         if self.b.store.data.get("agent", {}).get("safeMode"):
             raise ValueError("安全模式下数据库暂停使用。关闭安全模式后即可继续。")
         # Owner-scoped admin endpoints authenticate with the daemon token.
@@ -88,8 +102,16 @@ class KnowledgeOperations(QObject):
         self.daemon.ensure(*self._engine_paths())
         if self.engineVersionMismatch:
             raise ValueError("数据库引擎已更新，请等待当前查询结束后重启应用以启用新功能。")
-        supported = (self.supportsDocuments if "/documents" in path else
-                     self.supportsKnowledgePreview if "/knowledge/" in path else self.supportsKnowledge)
+        if "/documents" in path:
+            supported = self.supportsDocuments
+        elif "/knowledge/" in path:
+            supported = self.supportsKnowledgePreview
+        elif "/synonyms" in path:
+            supported = getattr(self, "supportsSynonyms", False)
+        elif "/examples" in path:
+            supported = getattr(self, "supportsExamples", False)
+        else:
+            supported = self.supportsKnowledge
         if not supported:
             raise ValueError("当前本地数据引擎版本较旧，更新组件后可使用参考文档与业务规则功能。")
         temporary = False
@@ -109,6 +131,8 @@ class KnowledgeOperations(QObject):
             self.daemon.register(key, (generation, token, exports, scopes))
             temporary = True
         try:
+            if operation:
+                return operation()
             return self.daemon.request(method, path, body, timeout=timeout, headers=headers)
         finally:
             if temporary:
@@ -159,6 +183,54 @@ class KnowledgeOperations(QObject):
                 return []
         return value if isinstance(value, list) else []
 
+    @staticmethod
+    def _decode_json_list(value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError):
+                return []
+        return value if isinstance(value, list) else []
+
+    @staticmethod
+    def _optional_knowledge_table(db, candidates, owner):
+        """Read one of the v0.5 knowledge tables when present.
+
+        Engine builds have used both a prefixed and short table name during
+        the v0.5 rollout.  Introspection here is limited to this fixed list,
+        and a missing table remains a normal v0.4 cold-read result.
+        """
+        table = None
+        for candidate in candidates:
+            row = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (candidate,)).fetchone()
+            if row:
+                table = candidate
+                break
+        if table is None:
+            return None
+        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        if {"owner_kind", "owner_id"} <= columns:
+            where = "owner_kind=? AND owner_id=?"
+        elif {"scope", "scope_id"} <= columns:
+            where = "scope=? AND scope_id=?"
+        else:
+            return []
+        query = f"SELECT * FROM {table} WHERE {where}"
+        params = owner
+        if "updated_at" in columns:
+            query += " ORDER BY updated_at DESC"
+        rows = []
+        for raw in db.execute(query, params):
+            item = dict(raw)
+            if "enabled" in item:
+                item["enabled"] = bool(item["enabled"])
+            if "referenced_tables" in item:
+                item["referenced_tables"] = KnowledgeOperations._decode_json_list(item["referenced_tables"])
+            if "referenced_tables_json" in item:
+                item["referenced_tables"] = KnowledgeOperations._decode_json_list(item.pop("referenced_tables_json"))
+            rows.append(item)
+        return rows
+
     def _cold_knowledge(self, scope, key):
         db_path = Path(self.daemon.home) / "knowledge.sqlite3"
         if not db_path.is_file():
@@ -200,7 +272,17 @@ class KnowledgeOperations(QObject):
                     item["column_name"] = item.get("column_name") or ""
                     item["enabled"] = bool(item.get("enabled", 1))
                     descriptions.append(item)
-                return dict(documents=documents, rules=rules, descriptions=descriptions)
+                rows = dict(documents=documents, rules=rules, descriptions=descriptions)
+                synonyms = self._optional_knowledge_table(db, ("knowledge_synonyms", "synonyms"), owner)
+                examples = self._optional_knowledge_table(db, ("knowledge_examples", "examples"), owner)
+                # Preserve the v0.4 return shape when the optional tables are
+                # absent.  Consumers use the bucket helpers below, so this is
+                # backward compatible with old cold-read callers as well.
+                if synonyms is not None:
+                    rows["synonyms"] = synonyms
+                if examples is not None:
+                    rows["examples"] = examples
+                return rows
         except sqlite3.Error:
             return {"documents": [], "rules": [], "descriptions": []}
 
@@ -208,27 +290,39 @@ class KnowledgeOperations(QObject):
         if not key:
             return
         pair = (scope, key)
-        if not getattr(self.daemon, "live", lambda: False)():
+        backend = getattr(self, "backend", None)
+        local = backend is None or backend.local
+        if local and not self.daemon.live():
             rows = self._cold_knowledge(scope, key)
             if rows != self._knowledge_rows.get(pair):
                 self._knowledge_rows[pair] = rows
                 self.knowledgeChanged.emit()
             return
-        if not (getattr(self, "supportsDocuments", False) or getattr(self, "supportsKnowledge", False)):
+        if not (self.supportsDocuments or self.supportsKnowledge):
             return
         if pair in self._knowledge_pending:
             return
         self._knowledge_pending.add(pair)
         epoch = getattr(self, "_daemon_epoch", 0)
-        group = self._knowledge_group(scope)
+        kinds = ["descriptions"]
+        if getattr(self, "supportsSynonyms", False):
+            kinds.append("synonyms")
+        if getattr(self, "supportsExamples", False):
+            kinds.append("examples")
 
         def fetch():
-            library = self.daemon.request("GET", f"/admin/{group}/{key}/library")
-            descriptions = self.daemon.request("GET", f"/admin/{group}/{key}/descriptions")
-            rows = dict(documents=library.get("documents") or [], rules=library.get("rules") or [],
-                        descriptions=descriptions.get("descriptions") or [])
-            active = self._ephemeral_pairs(self.daemon.home)
-            rows["documents"] = [r for r in rows["documents"] if (key, r.get("id", r.get("document_id"))) not in active]
+            def get(kind):
+                if backend is not None:
+                    return backend.list_knowledge(scope, key, kind)
+                return self.daemon.request("GET", self._knowledge_path(scope, key, kind))
+            library = get("library")
+            rows = dict(documents=library.get("documents") or [], rules=library.get("rules") or [])
+            for kind in kinds:
+                value = get(kind)
+                rows[kind] = value if isinstance(value, list) else value.get(kind, [])
+            if local:
+                active = self._ephemeral_pairs(self.daemon.home)
+                rows["documents"] = [r for r in rows["documents"] if (key, r.get("id", r.get("document_id"))) not in active]
             return rows
 
         def done(rows, error):
@@ -252,7 +346,7 @@ class KnowledgeOperations(QObject):
             return {"documents": [], "rules": [], "descriptions": []}
         pair = (scope, key)
         if pair not in self._knowledge_rows:
-            if self.daemon.live():
+            if not getattr(getattr(self, "backend", None), "local", True) or self.daemon.live():
                 self._refresh_knowledge(scope, key)
             else:
                 # Do not notify QML from inside the binding that reads this property.
@@ -271,6 +365,153 @@ class KnowledgeOperations(QObject):
     def descriptionsFor(self, scope, scope_id, source_id):
         rows = self._knowledge_rows_for(scope, scope_id).get("descriptions", [])
         return [r for r in rows if not source_id or r.get("logical_source_id") == source_id]
+
+    @Slot(str, str, result="QVariantList")
+    def synonymsFor(self, scope, scope_id):
+        return self._knowledge_rows_for(scope, scope_id).get("synonyms", [])
+
+    @Slot(str, str, result="QVariantList")
+    def examplesFor(self, scope, scope_id):
+        return self._knowledge_rows_for(scope, scope_id).get("examples", [])
+
+    @staticmethod
+    def _normalized_synonym(payload):
+        item = dict(payload or {})
+        item["logical_source_id"] = str(item.get("logical_source_id") or "") or None
+        item["table_name"] = str(item.get("table_name") or "").strip()
+        item["column_name"] = str(item.get("column_name") or "").strip()
+        item["synonym"] = str(item.get("synonym") or "").strip()
+        item["canonical"] = str(item.get("canonical") or "").strip()
+        if not item["synonym"] or not item["canonical"]:
+            raise ValueError("同义词和标准名称不能为空。")
+        item["enabled"] = bool(item.get("enabled", True))
+        return item
+
+    @staticmethod
+    def _normalized_example(payload):
+        item = dict(payload or {})
+        item["logical_source_id"] = str(item.get("logical_source_id") or "") or None
+        item["question"] = str(item.get("question") or "").strip()
+        item["sql"] = str(item.get("sql") or "").strip()
+        refs = item.get("referenced_tables", [])
+        if isinstance(refs, str):
+            refs = [refs]
+        if not isinstance(refs, (list, tuple)):
+            refs = []
+        item["referenced_tables"] = [str(ref).strip() for ref in refs if str(ref).strip()]
+        item["verified_by_user"] = item.get("verified_by_user") is True
+        item["enabled"] = bool(item.get("enabled", True))
+        if not item["question"] or not item["sql"]:
+            raise ValueError("问答范例的问题和 SQL 不能为空。")
+        if not item["verified_by_user"]:
+            raise ValueError("问答范例必须经过用户确认。")
+        return item
+
+    def _knowledge_mutation(self, scope, scope_id, kind, payload=None, uid="", after=None, error_after=None):
+        if not self.scopeWritable(scope):
+            raise ValueError("当前资料范围为只读。")
+        if (kind == "synonyms" and not self.supportsSynonyms or
+                kind == "examples" and not self.supportsExamples or self.engineVersionMismatch):
+            raise ValueError("数据库引擎已更新，请等待当前查询结束后重启应用以启用新功能。")
+        if payload is None and not uid:
+            raise ValueError("数据库服务请求失败")
+        key = self._knowledge_key(scope, scope_id, create=True)
+        workdir, workspace = self._knowledge_workspace()
+
+        def mutate():
+            if payload is None:
+                return self.backend.delete_knowledge(scope, key, kind, uid)
+            return self.backend.save_knowledge(scope, key, kind, payload)
+
+        def work():
+            if not self.backend.local:
+                return mutate()
+            return self._admin_work(scope, key, "POST", self._knowledge_path(scope, key, kind),
+                                    workdir=workdir, workspace=workspace, operation=mutate)
+
+        self._start_begin()
+
+        def done(result, error):
+            self._start_end(error if not getattr(self.daemon, "live", lambda: False)() else None)
+            if error:
+                if error_after:
+                    error_after(error)
+                else:
+                    self.b.toast.emit(str(error))
+                return
+            self._refresh_knowledge(scope, key)
+            self.knowledgeChanged.emit()
+            self.changed.emit()
+            if after:
+                after(result)
+
+        self._submit(work, done)
+
+    @Slot(str, str, "QVariantMap")
+    def saveSynonym(self, scope, scope_id, payload):
+        try:
+            self._knowledge_mutation(scope, scope_id, "synonyms", self._normalized_synonym(payload),
+                                     str((payload or {}).get("id") or ""))
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.b.toast.emit(str(exc))
+
+    @Slot(str, str, str, "QVariantMap")
+    def updateSynonym(self, scope, scope_id, uid, payload):
+        item = dict(payload or {})
+        item["id"] = uid
+        self.saveSynonym(scope, scope_id, item)
+
+    @Slot(str, str, str)
+    def deleteSynonym(self, scope, scope_id, uid):
+        try:
+            self._knowledge_mutation(scope, scope_id, "synonyms", None, str(uid or ""))
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.b.toast.emit(str(exc))
+
+    @Slot(str, str, "QVariantMap")
+    def saveExample(self, scope, scope_id, payload):
+        try:
+            self._knowledge_mutation(scope, scope_id, "examples", self._normalized_example(payload),
+                                     str((payload or {}).get("id") or ""))
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.b.toast.emit(str(exc))
+
+    @Slot(str, str, str, "QVariantMap")
+    def updateExample(self, scope, scope_id, uid, payload):
+        item = dict(payload or {})
+        item["id"] = uid
+        self.saveExample(scope, scope_id, item)
+
+    @Slot(str, str, str)
+    def deleteExample(self, scope, scope_id, uid):
+        try:
+            self._knowledge_mutation(scope, scope_id, "examples", None, str(uid or ""))
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.b.toast.emit(str(exc))
+
+    # ---- saved questions -------------------------------------------------
+    @Slot(str, str, result="QVariantList")
+    def listSavedQuestions(self, scope="global", scope_id="global"):
+        return self._saved_store().list(scope, scope_id)
+
+    @Slot(str, str, "QVariantMap", result="QVariantMap")
+    def saveQuestion(self, scope, scope_id, payload):
+        if callable(getattr(self, "scopeWritable", None)) and not self.scopeWritable(scope):
+            raise ValueError("当前资料范围为只读。")
+        item = self._saved_store().save(scope, scope_id, payload)
+        self.savedQuestionsChanged.emit()
+        self.changed.emit()
+        return item
+
+    @Slot(str, str, str, result=bool)
+    def deleteSavedQuestion(self, scope, scope_id, uid):
+        if callable(getattr(self, "scopeWritable", None)) and not self.scopeWritable(scope):
+            raise ValueError("当前资料范围为只读。")
+        deleted = self._saved_store().delete(scope, scope_id, uid)
+        if deleted:
+            self.savedQuestionsChanged.emit()
+            self.changed.emit()
+        return deleted
 
     # ---- synchronous document admin operations ---------------------------
     def _start_admin_async(self, scope, key, method, path, body, timeout=30, headers=None,

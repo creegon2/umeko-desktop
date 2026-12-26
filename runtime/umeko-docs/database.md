@@ -48,6 +48,15 @@
 
 直接查数时，先用 `list_data` 查找表格。新附加的数据库表格可用 `add_data_file` 按绝对路径添加到当前会话，使用 `data_status` 等到就绪，再用 `ask` 查询。已索引的参考文档可直接通过 `ask` 检索，即使没有表格也可问答。不要重复导入、猜测数值或把普通附件当成数据库资料。
 
+## 使用 v0.5 功能
+
+- 支持 SQLite 快照时，可添加本机的 `.sqlite`、`.sqlite3` 或 `.db` 文件。查询使用只读快照。表格与文档一起添加时，文档默认是普通附件，点击「全部设为本次参考」才参与本次查询。
+- 「查询记录」显示当前阶段和耗时。需要澄清时选择完整选项或填写自己的答案，点击「确认继续」恢复原查询。桌面会传递原 `run_id` 和选项标题，或传递自定义回答。
+- 结果可按计算步骤切换，每次预览至多 50 行。新版本答案会替换旧答案，请从最新结果导出完整 CSV。没有核验结果时不会显示已核验。诊断摘要只读取现有信息。
+- 「收藏问题」保存到项目或全局。用 `widget_database` 的 `library` 查看 `saved_questions`。保存和删除分别使用 `save_question` 和 `delete_saved_question`，指定 `scope` 和问题内容或 ID。
+- 同义词用 `kind="synonym"`，填写 `synonym` 和 `canonical`。问答范例用 `kind="example"`，填写 `question`、`sql` 和 `referenced_tables`。只在用户核对后传 `verified_by_user=true`。这些记录的新增、修改、删除和收藏操作都需要用户确认并传 `confirm=true`。只读范围不能修改。
+- 旧版引擎只显示支持的功能。已有本地 CSV 的查询仍可预览。
+
 也可使用 `umeko_desktop` 的 `widgets.docs` 读取 `database` 的接口说明。会话开关由 `widgets.activate` 管理，关闭面板用 `widgets.close`。通用调用使用 `widgets.call` 的 `method="manage"`，再用 `widgets.result` 查看结果。
 
 ## 隐私和运行方式

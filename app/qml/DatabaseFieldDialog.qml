@@ -30,6 +30,7 @@ PidPopup {
         const options = []
         for (const table of source.tables || []) {
             const name = String(table.name || "").replace(/^main\./, "")
+            if (name) options.push({table: name, column: ""})
             for (const column of table.columns || []) {
                 if (name && column.name) options.push({table: name, column: column.name})
             }
@@ -55,7 +56,7 @@ PidPopup {
             objectName: "databaseFieldSelector"
             Layout.fillWidth: true
             plainText: true
-            model: dialog.fields.map(row => row.table + "  ·  " + row.column)
+            model: dialog.fields.map(row => row.table + "  ·  " + (row.column || I18n.t("整张表（表级说明）")))
             onActivated: dialog.selectField()
         }
         ScrollView {

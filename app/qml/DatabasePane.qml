@@ -12,12 +12,26 @@ Item {
     property bool enabledForSession: manager?.sessionEnabled !== false
     readonly property bool supportsDocuments: !!manager?.supportsDocuments
     readonly property bool supportsKnowledge: !!manager?.supportsKnowledge
+    readonly property bool supportsSynonyms: !!manager?.supportsSynonyms
+    readonly property bool supportsExamples: !!manager?.supportsExamples
+    readonly property bool supportsSqliteSnapshot: !!manager?.supportsSqliteSnapshot && !manager?.engineVersionMismatch
     readonly property bool phase2Writable: supportsDocuments && !manager?.engineVersionMismatch
+    readonly property bool knowledgeWritable: supportsKnowledge && !manager?.engineVersionMismatch
     property string workspaceId: manager?.workspaceScopeId || ""
     property int tab: 0
     signal closed()
     signal openSettingsRequested()
     signal previewDocument(var file)
+    function progressText(ask) {
+        if (!ask?.running) return ""
+        const seconds = Math.floor(ask.elapsed_ms / 1000)
+        const stage = ask.stage_message || (ask.stage || "").replace(/_/g, " ")
+        const progress = stage ? I18n.t("正在查询 · %1 · %2 秒").arg(stage).arg(seconds)
+                               : I18n.t("正在查询 · %1 秒").arg(seconds)
+        const hint = seconds >= 60 ? I18n.t("可先离开，稍后在查询记录中查看结果")
+                   : seconds >= 15 ? I18n.t("查询仍在进行，请稍候") : ""
+        return hint ? progress + "\n" + hint : progress
+    }
     Connections {
         target: root.manager
         function onViewRequested(section, runId) {
@@ -33,8 +47,8 @@ Item {
         }
     }
     FileDialog {
-        id: filePicker; title: I18n.t("选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles
-        nameFilters: ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]
+        id: filePicker; title: I18n.t(root.supportsSqliteSnapshot ? "选择 Excel、CSV 或 SQLite 文件" : "选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles
+        nameFilters: root.supportsSqliteSnapshot ? ["Excel/CSV/SQLite (*.xlsx *.xls *.csv *.sqlite *.sqlite3 *.db)", I18n.t("所有文件 (*)")] : ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]
         property string targetScope: "session"; property string targetId: ""
         onAccepted: { for (const file of selectedFiles) { if (manager && typeof manager.addSource === "function") manager.addSource(String(file), targetScope, targetId) } }
     }
@@ -57,13 +71,18 @@ Item {
         onAccepted: root.manager.startKnowledgePreview(kind, filePicker.targetScope, filePicker.targetId, String(selectedFile))
     }
     DatabaseRuleDialog { id: ruleDialog; manager: root.manager }
+    DatabaseSynonymDialog { id: synonymDialog; manager: root.manager }
+    DatabaseExampleDialog { id: exampleDialog; manager: root.manager }
     DatabasePreviewDialog { id: previewDialog; manager: root.manager; hostActive: root.visible }
     FloatingMenu {
         id: materialMenu
         objectName: "databasePaneMaterialMenu"
         ContextAction { objectName: "databasePaneAddSpreadsheet"; text: I18n.t("添加数据表"); onTriggered: filePicker.open() }
+        ContextAction { objectName: "databasePaneAddSqlite"; text: I18n.t("添加本地 SQLite 数据库"); visible: root.supportsSqliteSnapshot; enabled: root.phase2Writable || root.supportsSqliteSnapshot; onTriggered: filePicker.open() }
         ContextAction { objectName: "databasePaneAddDocument"; text: I18n.t("添加参考文档"); enabled: root.phase2Writable; onTriggered: documentPicker.open() }
-        ContextAction { objectName: "databasePaneNewRule"; text: I18n.t("新建业务规则"); enabled: root.supportsKnowledge && root.phase2Writable; onTriggered: ruleDialog.openFor({}, filePicker.targetScope, filePicker.targetId) }
+        ContextAction { objectName: "databasePaneNewRule"; text: I18n.t("新建业务规则"); enabled: root.knowledgeWritable; onTriggered: ruleDialog.openFor({}, filePicker.targetScope, filePicker.targetId) }
+        ContextAction { objectName: "databasePaneNewSynonym"; text: I18n.t("新建同义词"); visible: root.supportsSynonyms; enabled: root.supportsSynonyms && root.knowledgeWritable; onTriggered: synonymDialog.openFor({}, filePicker.targetScope, filePicker.targetId) }
+        ContextAction { objectName: "databasePaneNewExample"; text: I18n.t("新建问答范例"); visible: root.supportsExamples; enabled: root.supportsExamples && root.knowledgeWritable; onTriggered: exampleDialog.openFor({}, filePicker.targetScope, filePicker.targetId) }
         ContextAction { objectName: "databasePaneImportRule"; text: I18n.t("导入业务规则"); enabled: root.manager.supportsKnowledgePreview && root.phase2Writable; onTriggered: { knowledgePicker.kind = "rules"; knowledgePicker.open() } }
         ContextAction { objectName: "databasePaneImportDescription"; text: I18n.t("导入表字段说明"); enabled: root.manager.supportsKnowledgePreview && root.phase2Writable; onTriggered: { knowledgePicker.kind = "descriptions"; knowledgePicker.open() } }
     }
@@ -78,7 +97,7 @@ Item {
         spacing: 0
         Rectangle { id: headerRect; width: parent.width; height: Theme.control(52); color: Theme.surface; border.color: Theme.line
             RowLayout { anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
-                Text { text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true }
+                Text { text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                 Label {
                     text: Status.engineText(root.manager?.status, I18n)
                     color: manager?.status === "error" ? Theme.danger : Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); padding: 5
@@ -157,18 +176,33 @@ Item {
                 }
                 RowLayout {
                     id: traceToolbar
-                    visible: !history.selected && traceList.count > 0
+                    visible: !history.selected && (traceList.count > 0 || root.manager?.activeAsk?.running === true)
                     anchors { left: parent.left; right: parent.right; leftMargin: 16; rightMargin: 6 }
                     height: Math.max(Theme.control(32), implicitHeight)
                     Text {
                         Layout.fillWidth: true
+                        visible: !root.manager?.activeAsk?.running
                         text: I18n.t("%1 条记录").arg(traceList.count)
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(11)
                         color: Theme.muted
                     }
+                    Text {
+                        objectName: "databaseActiveAsk"
+                        visible: root.manager?.activeAsk?.running === true
+                        text: root.progressText(root.manager?.activeAsk)
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        color: Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(11)
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                    }
                     ActionButton {
                         objectName: "databaseClearHistory"
+                        visible: !root.manager?.activeAsk?.running
                         glyph: "trash"
                         text: I18n.t("清空记录")
                         quiet: true
@@ -261,6 +295,8 @@ Item {
                         if (documentPicker.visible) documentPicker.close()
                         if (knowledgePicker.visible) knowledgePicker.close()
                         if (ruleDialog.visible) ruleDialog.close()
+                        if (synonymDialog.visible) synonymDialog.close()
+                        if (exampleDialog.visible) exampleDialog.close()
                         if (materialMenu.visible) materialMenu.close()
                         if (clearDialog.visible) clearDialog.close()
                         history.selected = null
@@ -375,6 +411,7 @@ Item {
                     visible: active
                     focus: active
                     sourceComponent: DatabaseTraceDetail {
+                        onExampleRequested: (item, scope, key) => exampleDialog.openFor(item, scope, key)
                         trace: history.selected || ({})
                         onPreviewCsv: path => root.previewDocument({path, kind: "file"})
                         onBack: history.selected = null

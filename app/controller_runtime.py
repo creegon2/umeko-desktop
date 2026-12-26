@@ -254,6 +254,8 @@ class PiControllerMixin:
                 usages[normalized] = usage
         target, had_target = self._database_starter_target(record, text)
         fields = {'databaseOrdinaryFiles': ordinary}
+        if clarification := getattr(record, 'database_choice', None):
+            fields['databaseClarification'] = dict(clarification)
         if indexed_documents:
             fields['databaseIndexedDocuments'] = indexed_documents
         if usages:
@@ -707,10 +709,15 @@ class PiControllerMixin:
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
             loopReview=True)
         if database := getattr(self, '_database', None):
+            health = getattr(getattr(database, 'daemon', None), 'health_info', None) or {}
+            disk = getattr(database, '_disk', None) or {}
+            database_version = health.get('bridge_version') or disk.get('bridge_version') or '0.4.0'
             payload.update(databaseEnabled=database.enabled_for(record),
                            databaseInstalled=database.installed,
                            databasePrivateRoot=str(database.private_root),
-                           databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)))
+                           databaseSupportsMultisourceAsk=bool(getattr(database, 'supportsMultisourceAsk', False)),
+                           databaseVersion=str(database_version),
+                           databaseSupportsAnswerUpdates=bool(getattr(database, 'supportsAnswerUpdates', False)))
         if self._cowork.image_paths_only(record):
             visible_models = {(row['providerID'], row['id']) for row in self.gateway.models() if 'image' in row['input']}
             payload['auxiliaryVision']['ocrFallback'] = {
@@ -1154,6 +1161,9 @@ class PiControllerMixin:
         record.database_clarification = ''
         if self._command_pi("prompt", record=record, text=text, images=images, _auto_resume=_auto_resume, **turn_input, **tracking):
             self._consume_database_starter(record, had_starter_target)
+            if getattr(record, 'database_clarification_payload', None):
+                record.database_clarification_payload = {}
+                self.database.pendingClarificationChanged.emit()
             if want_title:
                 self._titles.start(record, title_text)
             if use_composer:
@@ -1288,7 +1298,7 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
-        if kind in ("database_activate", "database_rollback", "database_trace",
+        if kind in ("database_activate", "database_rollback", "database_trace", "database_progress",
                     "database_set_enabled", "database_reset_transport"):
             self._database_event(record, event)
             return
@@ -1974,6 +1984,8 @@ class PiControllerMixin:
             self._finish_turn(record, failed=kind == 'exit')
             if kind == 'exit' or record.cancelled or record.failed or record.stop_token:
                 record.database_clarification = ''
+                if getattr(record, 'database_clarification_payload', None) or getattr(record, 'database_ask', None):
+                    self.database.end_run(record)
             if getattr(record, 'database_turn_daemon', None) and not getattr(record, 'database_clarification', ''):
                 self.database.cleanup_documents(record)
             record.prompt_started = None

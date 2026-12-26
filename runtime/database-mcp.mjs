@@ -87,6 +87,24 @@ export const DATABASE_TOOLS_V040 = [
 ];
 DATABASE_TOOLS_V040[1].outputSchema.$defs.Versions.properties.bridge = { title: 'Bridge', type: 'string' };
 
+// v0.5 adds only optional ask hints.  Keep the v0.3/v0.4 values above
+// untouched because old engines compare their discovery schema literally.
+export const DATABASE_TOOLS_V050 = [
+  ...structuredClone(DATABASE_TOOLS_V040.slice(0, 3)),
+  {
+    ...structuredClone(DATABASE_TOOLS_V040[3]),
+    inputSchema: {
+      ...structuredClone(DATABASE_TOOLS_V040[3].inputSchema),
+      properties: {
+        ...structuredClone(DATABASE_TOOLS_V040[3].inputSchema.properties),
+        choice: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Choice' },
+        request_id: { anyOf: [{ type: 'string' }, { type: 'null' }], default: null, title: 'Request Id' },
+        delivery: { anyOf: [{ enum: ['blocking', 'progressive'], type: 'string' }, { type: 'null' }], default: null, title: 'Delivery' },
+      },
+    },
+  },
+];
+
 // Backwards-compatible import for callers that only need the v0.3.0 schema.
 export const DATABASE_TOOLS = DATABASE_TOOLS_V030;
 
@@ -180,6 +198,9 @@ export class LazyDatabaseMcpTransport {
     this.closeListeners = new Set();
     this.closeEmitted = false;
     this.supportsMultisourceAsk = options.supportsMultisourceAsk === true;
+    this.databaseVersion = options.databaseVersion || options.databaseProtocolVersion ||
+      (options.supportsV050 === true ? '0.5.0' : this.supportsMultisourceAsk ? '0.4.0' : '0.3.0');
+    this.supportsAnswerUpdates = options.supportsAnswerUpdates === true;
   }
 
   onMessage(fn) { this.messageListeners.add(fn); return () => this.messageListeners.delete(fn); }
@@ -213,7 +234,7 @@ export class LazyDatabaseMcpTransport {
       this.emitMessage(jsonRpc(message.id, {
         protocolVersion: message.params?.protocolVersion || '2025-06-18',
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: DATABASE_SERVER_NAME, version: this.supportsMultisourceAsk ? '0.4.0' : '0.3.0' },
+        serverInfo: { name: DATABASE_SERVER_NAME, version: this.databaseVersion },
       }));
       return;
     }
@@ -222,7 +243,9 @@ export class LazyDatabaseMcpTransport {
       return;
     }
     if (message?.method === 'tools/list') {
-      this.emitMessage(jsonRpc(message.id, { tools: this.supportsMultisourceAsk ? DATABASE_TOOLS_V040 : DATABASE_TOOLS_V030 }));
+      const tools = this.databaseVersion === '0.5.0' ? DATABASE_TOOLS_V050 :
+        this.databaseVersion === '0.4.0' ? DATABASE_TOOLS_V040 : DATABASE_TOOLS_V030;
+      this.emitMessage(jsonRpc(message.id, { tools }));
       return;
     }
     if (isCall(message)) {
@@ -283,6 +306,7 @@ export class LazyDatabaseMcpTransport {
   }
 
   #withTargetSource(message) {
+    message = this.#withTurnHints(message);
     const target = this.options.getTargetSource?.();
     if (!target || message?.method !== 'tools/call' || message.params?.name !== 'ask') return message;
     const sourceEmpty = message.params.arguments?.source === undefined ||
@@ -297,6 +321,28 @@ export class LazyDatabaseMcpTransport {
     const argumentsValue = { ...message.params.arguments, source: target.sourceId };
     if (scopeEmpty && target.scope) argumentsValue.scope = target.scope;
     return { ...message, params: { ...message.params, arguments: argumentsValue } };
+  }
+
+  // Hints are supplied by the desktop bridge for resumed clarification turns.
+  // They are transport-owned so a model cannot accidentally omit run_id/choice.
+  #withTurnHints(message) {
+    if (message?.method !== 'tools/call' || message.params?.name !== 'ask') return message;
+    if (this.databaseVersion !== '0.5.0') return message;
+    const clarification = this.options.getTurnHints?.()?.databaseClarification;
+    const args = { ...(message.params.arguments || {}) };
+    if (clarification && typeof clarification === 'object') {
+      if (clarification.runId || clarification.run_id) args.run_id = clarification.runId || clarification.run_id;
+      if (clarification.choice !== undefined && clarification.choice !== null && clarification.choice !== '') args.choice = clarification.choice;
+      if (clarification.text !== undefined && clarification.text !== null && clarification.text !== '') args.text = clarification.text;
+      if (clarification.requestId || clarification.request_id) args.request_id = clarification.requestId || clarification.request_id;
+      if (clarification.delivery) args.delivery = clarification.delivery;
+    }
+    if (!args.request_id) args.request_id = `req_${randomUUID()}`;
+    if (this.supportsAnswerUpdates && !args.delivery) args.delivery = 'progressive';
+    this.options.emit?.({ type: 'database_progress', request_id: args.request_id });
+    const params = { ...message.params, arguments: args,
+      _meta: { ...(message.params._meta || {}), progressToken: args.request_id } };
+    return { ...message, params };
   }
 
   async #activate(signal) {
@@ -387,6 +433,27 @@ export class LazyDatabaseMcpTransport {
       if (message.error) pending.reject(new Error(message.error.message || 'Database launcher request failed'));
       else pending.resolve(message.result);
       return;
+    }
+    if (message?.method === 'notifications/progress') {
+      const params = message.params || {};
+      const progress = params.progress && typeof params.progress === 'object' ? params.progress : {};
+      const { type: eventType, ...progressDetails } = progress;
+      let messagePayload = params.message ?? progressDetails.message;
+      let parsedMessage;
+      if (typeof messagePayload === 'string') {
+        try { parsedMessage = JSON.parse(messagePayload); } catch { /* human-readable message */ }
+      } else if (messagePayload && typeof messagePayload === 'object') parsedMessage = messagePayload;
+      const progressMessage = parsedMessage && typeof parsedMessage === 'object' ? parsedMessage : {};
+      const nestedPayload = progressMessage.payload && typeof progressMessage.payload === 'object' ? progressMessage.payload : {};
+      this.options.emit?.({ ...nestedPayload, ...progressMessage, ...progressDetails, type: 'database_progress',
+        ...(eventType !== undefined ? { event_type: eventType } : {}),
+        ...Object.fromEntries(['run_id', 'request_id', 'stage', 'stage_message'].filter(key => params[key] !== undefined).map(key => [key, params[key]])),
+        ...(params.progress !== undefined && typeof params.progress !== 'object' ? { progress: params.progress } : {}),
+        ...(params.progressToken !== undefined ? { progressToken: params.progressToken } : {}),
+        ...(params.total !== undefined ? { total: params.total } : {}),
+        ...(!parsedMessage && params.message !== undefined ? { message: params.message } : {}),
+        ...(parsedMessage ? { message_payload: parsedMessage } : {}),
+        notification: message });
     }
     this.emitMessage(message);
   }

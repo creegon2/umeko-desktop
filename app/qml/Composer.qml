@@ -14,11 +14,26 @@ Item {
     readonly property alias contextMenu: contextIndicator
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
+    readonly property var databaseManager: backend && backend.database ? backend.database : null
+    readonly property var pendingClarification: databaseManager ? databaseManager.pendingClarification : null
+    readonly property bool clarificationVisible: !!pendingClarification && !!pendingClarification.question
+    readonly property bool databaseEnabled: !!databaseManager && databaseManager.sessionEnabled === true
+    readonly property bool hasDatabaseAttachment: attachmentItems.some(item => item && item.kind === "file" && item.databaseUsage === "database")
+    readonly property bool hasOrdinaryDocumentAttachment: attachmentItems.some(item => item && item.kind === "file"
+        && /\.(docx|md|txt|pdf)$/i.test(String(item.name || item.path || ""))
+        && (item.databaseUsage || "ordinary") === "ordinary")
+    readonly property bool mixedDatabaseAttachments: databaseEnabled && databaseManager.supportsDocuments && hasDatabaseAttachment && hasOrdinaryDocumentAttachment
+    readonly property int databaseVisibleCount: databaseManager && typeof databaseManager.readySourceCount === "number"
+        ? databaseManager.readySourceCount : attachmentItems.filter(item => item && item.databaseUsage === "database").length
+    readonly property real databaseScopeHeight: databaseEnabled ? Theme.control(27) : 0
+    readonly property real databaseClassificationHeight: mixedDatabaseAttachments ? Theme.control(45) : 0
+    readonly property real databaseChromeOffset: databaseScopeHeight + databaseClassificationHeight
+    readonly property real clarificationOffset: clarificationVisible ? clarificationCard.implicitHeight + 8 : 0
     // Local files attached in a remote project are uploaded first; send waits.
     readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading || !!item.indexing)
     // One row of attachments adds Theme.control(48); wrapped rows add their extra height.
-    readonly property real attachmentOffset: attachmentItems.length ? Theme.control(48) + attachmentBar.height - Theme.control(36) : 0
-    height: (launchMode ? 116 : 157) + footer.height - 33 + attachmentOffset + queueOffset
+    readonly property real attachmentOffset: databaseChromeOffset + (attachmentItems.length ? Theme.control(48) + attachmentBar.height - Theme.control(36) : 0)
+    height: (launchMode ? 116 : 157) + footer.height - 33 + attachmentOffset + queueOffset + clarificationOffset
     signal openModels()
     property bool modelChooserVisible: false
     signal chooseFiles()
@@ -72,6 +87,13 @@ Item {
     }
     function focusInput() { prompt.forceActiveFocus() }
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
+    function setDatabaseReferences() {
+        if (!databaseManager) return
+        for (const item of attachmentItems) {
+            if (!item || item.kind !== "file" || (item.databaseUsage || "ordinary") !== "ordinary" || !/\.(docx|md|txt|pdf)$/i.test(String(item.name || item.path || ""))) continue
+            if (typeof backend.setAttachmentDatabaseUsage === "function") backend.setAttachmentDatabaseUsage(item.id, "turn_ref")
+        }
+    }
     function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
     function sendMessage(steering) {
         if (backend.kernelBusy || backend.loading) return
@@ -111,14 +133,61 @@ Item {
         width: parent.width
         messageHoverHint: I18n.t("Ctrl+S 立即发送")
     }
-    Rectangle { x: 0; y: root.queueOffset + 6; width: parent.width; height: parent.height - root.queueOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
+    DatabaseClarificationCard {
+        id: clarificationCard
+        objectName: "databaseClarificationCard"
+        x: 0; y: root.queueOffset; width: parent.width
+        payload: root.pendingClarification
+        runId: root.pendingClarification ? (root.pendingClarification.run_id || root.pendingClarification.runId || "") : ""
+        onSubmitted: { if (root.databaseManager && typeof root.databaseManager.clearPendingClarification === "function") root.databaseManager.clearPendingClarification() }
+        onCancelled: { if (root.databaseManager && typeof root.databaseManager.clearPendingClarification === "function") root.databaseManager.clearPendingClarification() }
+    }
+    Rectangle { x: 0; y: root.queueOffset + root.clarificationOffset + 6; width: parent.width; height: parent.height - root.queueOffset - root.clarificationOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {
-        x: 0; y: root.queueOffset; width: parent.width; height: parent.height - root.queueOffset; radius: 15; color: Theme.surface
+        x: 0; y: root.queueOffset + root.clarificationOffset; width: parent.width; height: parent.height - root.queueOffset - root.clarificationOffset; radius: 15; color: Theme.surface
         border.color: prompt.activeFocus && (Theme.yanami || Theme.base === "white") ? Theme.accent : prompt.activeFocus ? (Theme.dark ? "#59735e" : "#b3c3b0") : Theme.line
         Behavior on border.color { ColorAnimation { duration: 180 } }
+        Rectangle {
+            id: databaseScopePill
+            objectName: "databaseScopeSummary"
+            x: 16; y: 7; width: Math.min(parent.width - 32, scopeText.implicitWidth + 22); height: root.databaseScopeHeight
+            visible: root.databaseEnabled
+            radius: height / 2
+            color: Theme.dark ? "#1f3825" : "#e8f4e8"
+            border.color: Theme.dark ? "#3c6547" : "#c6dfc7"
+            Text {
+                id: scopeText
+                anchors.centerIn: parent
+                text: I18n.t("数据库已启用 · 当前可见 %1 份资料").arg(root.databaseVisibleCount)
+                color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+            }
+        }
+        Rectangle {
+            id: classificationBanner
+            objectName: "databaseMixedAttachmentBanner"
+            x: 16; y: root.databaseScopeHeight + 8; width: parent.width - 32; height: root.databaseClassificationHeight
+            visible: root.mixedDatabaseAttachments
+            radius: 8
+            color: Theme.dark ? "#302b1b" : "#fff9e8"
+            border.color: Theme.dark ? "#655331" : "#e7d69c"
+            Text {
+                x: 10; y: 6; width: Math.max(0, parent.width - classifyButton.width - 28); height: parent.height - 12
+                text: I18n.t("检测到表格和文档：文档当前为普通附件，点击可设为本次查询参考")
+                textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.ink
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); verticalAlignment: Text.AlignVCenter
+            }
+            ActionButton {
+                id: classifyButton
+                objectName: "databaseUseAllDocumentsButton"
+                anchors.right: parent.right; anchors.rightMargin: 7; anchors.verticalCenter: parent.verticalCenter
+                text: I18n.t("全部设为本次参考")
+                quiet: true; height: Theme.control(29)
+                onClicked: root.setDatabaseReferences()
+            }
+        }
         ComposerAttachments {
             id: attachmentBar; objectName: "composerAttachments"
-            x: 16; y: 12; width: parent.width - 32; height: implicitHeight; visible: items.length > 0
+            x: 16; y: root.databaseChromeOffset + 12; width: parent.width - 32; height: implicitHeight; visible: items.length > 0
             items: root.attachmentItems
             onRemoveRequested: id => backend.removeAttachment(id)
         }

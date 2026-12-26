@@ -10,6 +10,9 @@ Item {
     signal addRequested(var button, string scope, string key)
     signal previewRequested(var file)
     property var target: null
+    property var savedQuestions: []
+    property var starterQuestions: []
+    readonly property var extraScopes: manager?.extraScopes || []
     readonly property bool draggingFile: session.receiving || project.receiving || globalSection.receiving
     onDraggingFileChanged: if (draggingFile && menu.selecting) menu.close()
     readonly property string owner: manager.traceSession + "/" + manager.workspaceScopeId
@@ -27,7 +30,9 @@ Item {
         return I18n.t("所有启用数据库的本地对话通用")
     }
     function editable(section) {
-        return canEdit && (section.scope !== "project" || !!section.key)
+        if (!canEdit || !section || (section.scope === "project" && !section.key)) return false
+        if (typeof manager.scopeWritable === "function") return !!manager.scopeWritable(section.scope)
+        return section.scope !== "project" || !!section.key
     }
     function sameItem(a, b) {
         return !!a && !!b && a.scope === b.scope && a.key === b.key && a.kind === b.kind && a.uid === b.uid
@@ -36,6 +41,20 @@ Item {
         session.reload()
         project.reload()
         globalSection.reload()
+        for (let i = 0; i < extraSections.count; ++i) extraSections.itemAt(i)?.reload()
+        const projectId = manager.workspaceScopeId
+        savedQuestions = (projectId ? manager.listSavedQuestions("project", projectId) : [])
+            .concat(manager.listSavedQuestions("global", "global"))
+        const starters = []
+        for (const section of [session, project, globalSection]) {
+            for (const row of section.rows) {
+                if (row.kind !== "table" || row.item.state !== "ready") continue
+                for (const question of row.item.starters || [])
+                    if (question && !starters.some(q => q.question === question && q.source_id === row.uid))
+                        starters.push({question, scope: section.scope, source_id: row.uid})
+            }
+        }
+        starterQuestions = starters
     }
     function resetLists() {
         reload()
@@ -49,13 +68,33 @@ Item {
         reload()
     }
     function open(r) {
-        if (r.kind !== "rule") {
+        if (["synonym", "example"].includes(r.kind) && (!editable(r) || manager.engineVersionMismatch)) return
+        if (r.kind === "synonym") {
+            synonymDialog.openFor(r.item, r.scope, r.key)
+        } else if (r.kind === "example") {
+            exampleDialog.openFor(r.item, r.scope, r.key)
+        } else if (r.kind !== "rule") {
             const file = manager.previewSource(r.scope, r.key, r.kind, r.uid)
             if (file.path) previewRequested(file)
         } else if (editable(r) && !manager.engineVersionMismatch) {
             target = r
             actions.edit(r.item)
         }
+    }
+    function deleteKnowledge(row, kind) {
+        const item = row?.item || ({})
+        if (typeof manager.deleteKnowledge === "function") manager.deleteKnowledge(row.scope, row.key, kind, item.id)
+        else if (kind === "synonym" && typeof manager.deleteSynonym === "function") manager.deleteSynonym(row.scope, row.key, item.id)
+        else if (kind === "example" && typeof manager.deleteExample === "function") manager.deleteExample(row.scope, row.key, item.id)
+    }
+    function useSavedQuestion(row) {
+        const question = String(row?.question || row?.text || "").trim()
+        if (!question) return
+        manager.stageStarter(question, row.source_id || "", row.source_scope || row.scope || "project")
+        backend.send(question)
+    }
+    function deleteSavedQuestion(row) {
+        if (typeof manager.deleteSavedQuestion === "function") manager.deleteSavedQuestion(row.scope || "project", row.scope_id || manager.workspaceScopeId, row.id || row.question)
     }
     DatabaseSourceActions {
         id: actions
@@ -64,6 +103,8 @@ Item {
         scopeId: library.target?.key || ""
         writable: !!library.target && library.editable(library.target) && !manager.engineVersionMismatch
     }
+    DatabaseSynonymDialog { id: synonymDialog; manager: library.manager }
+    DatabaseExampleDialog { id: exampleDialog; manager: library.manager }
     FloatingMenu {
         id: menu
         objectName: "databaseSourceMenu"
@@ -78,7 +119,7 @@ Item {
         readonly property string kind: library.target?.kind || ""
         ContextAction {
             objectName: "databaseRevealSource"
-            visible: menu.kind !== "rule"
+            visible: menu.kind === "table" || menu.kind === "document"
             text: I18n.t("在文件管理器中打开")
             glyph: "folder"
             onTriggered: {
@@ -114,12 +155,42 @@ Item {
             onTriggered: actions.edit(library.target.item)
         }
         ContextAction {
+            objectName: "databaseMenuEditSynonym"
+            visible: menu.kind === "synonym" && actions.writable
+            text: I18n.t("编辑同义词")
+            glyph: "edit"
+            onTriggered: synonymDialog.openFor(library.target.item, library.target.scope, library.target.key)
+        }
+        ContextAction {
+            objectName: "databaseMenuEditExample"
+            visible: menu.kind === "example" && actions.writable
+            text: I18n.t("编辑问答范例")
+            glyph: "edit"
+            onTriggered: exampleDialog.openFor(library.target.item, library.target.scope, library.target.key)
+        }
+        ContextAction {
             objectName: "databaseMenuDelete"
-            visible: actions.writable
+            visible: actions.writable && menu.kind !== "synonym" && menu.kind !== "example"
             destructive: true
             glyph: "trash"
             text: menu.kind === "table" ? I18n.t("删除数据源") : menu.kind === "document" ? I18n.t("删除文档") : I18n.t("删除")
             onTriggered: actions.remove(library.target.item, menu.kind)
+        }
+        ContextAction {
+            objectName: "databaseMenuDeleteSynonym"
+            visible: menu.kind === "synonym" && actions.writable
+            destructive: true
+            glyph: "trash"
+            text: I18n.t("删除同义词")
+            onTriggered: library.deleteKnowledge(library.target, "synonym")
+        }
+        ContextAction {
+            objectName: "databaseMenuDeleteExample"
+            visible: menu.kind === "example" && actions.writable
+            destructive: true
+            glyph: "trash"
+            text: I18n.t("删除问答范例")
+            onTriggered: library.deleteKnowledge(library.target, "example")
         }
     }
     Component.onCompleted: refresh()
@@ -128,6 +199,7 @@ Item {
         function onSourcesChanged() { Qt.callLater(library.reload) }
         function onKnowledgeChanged() { Qt.callLater(library.reload) }
         function onInstalledChanged() { Qt.callLater(library.reload) }
+        function onSavedQuestionsChanged() { Qt.callLater(library.reload) }
     }
 
     Text {
@@ -141,11 +213,73 @@ Item {
         font.pixelSize: Theme.font(11)
         wrapMode: Text.Wrap
     }
+    Flickable {
+        id: savedBar
+        objectName: "databaseSavedQuestions"
+        visible: library.savedQuestions.length > 0 || library.starterQuestions.length > 0
+        x: 12
+        y: warning.visible ? warning.height : 0
+        width: parent.width - 24
+        height: visible ? Theme.control(36) : 0
+        clip: true
+        contentWidth: questionBar.implicitWidth
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.horizontal: ScrollBar {}
+        Row {
+        id: questionBar
+        spacing: 5
+        Text {
+            visible: library.savedQuestions.length > 0
+            text: I18n.t("常用问题")
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(11)
+            height: Theme.control(28)
+            verticalAlignment: Text.AlignVCenter
+        }
+        Repeater {
+            model: library.savedQuestions
+            delegate: ActionButton {
+                required property var modelData
+                required property int index
+                TapHandler { acceptedButtons: Qt.RightButton; onTapped: library.deleteSavedQuestion(parent.modelData) }
+                objectName: "databaseSavedQuestion_" + index
+                text: String(modelData.question || modelData.text || "").replace(/\s+/g, " ")
+                quiet: true
+                implicitHeight: Theme.control(28)
+                onClicked: library.useSavedQuestion(modelData)
+                HoverTip { active: parent.hovered; text: parent.text }
+            }
+        }
+        Text {
+            visible: library.starterQuestions.length > 0
+            text: I18n.t("推荐提问")
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(11)
+            height: Theme.control(28)
+            verticalAlignment: Text.AlignVCenter
+        }
+        Repeater {
+            model: library.starterQuestions
+            delegate: ActionButton {
+                required property var modelData
+                required property int index
+                objectName: "databaseStarter_" + index
+                text: String(modelData.question || "")
+                quiet: true
+                implicitHeight: Theme.control(28)
+                onClicked: library.useSavedQuestion(modelData)
+                HoverTip { active: parent.hovered; text: parent.text }
+            }
+        }
+        }
+    }
     SplitView {
         id: split
         objectName: "databaseLibrarySplit"
         anchors.fill: parent
-        anchors.topMargin: warning.visible ? warning.height : 0
+        anchors.topMargin: (warning.visible ? warning.height : 0) + savedBar.height
         orientation: Qt.Vertical
         handle: Rectangle {
             id: grip
@@ -164,16 +298,30 @@ Item {
         ScopePane { id: session; scope: "session"; key: library.manager.sessionId }
         ScopePane { id: project; scope: "project"; key: library.manager.workspaceScopeId }
         ScopePane { id: globalSection; scope: "global"; key: "global"; SplitView.fillHeight: true }
+        Repeater {
+            id: extraSections
+            model: library.extraScopes
+            delegate: ScopePane {
+                required property var modelData
+                required property int index
+                Component.onCompleted: reload()
+                scope: String(modelData.scope || "")
+                key: String(modelData.scope_id || modelData.key || "")
+                labelOverride: String(modelData.title || modelData.name || scope)
+                SplitView.fillHeight: index === library.extraScopes.length - 1
+            }
+        }
     }
 
     component ScopePane: Item {
         id: section
         required property string scope
         required property string key
+        property string labelOverride: ""
         property var rows: []
         readonly property bool receiving: drop.containsDrag
         readonly property bool globalScope: scope === "global"
-        readonly property string label: library.title(scope)
+        readonly property string label: labelOverride || library.title(scope)
         objectName: "databaseScope_" + scope
         clip: true
         // Compact until resized. Only the file rows scroll, keeping each drop target accessible.
@@ -191,6 +339,8 @@ Item {
             append("table", library.manager.sourcesFor(scope, key))
             if (library.manager.supportsDocuments) append("document", library.manager.documentsFor(scope, key))
             if (library.manager.supportsKnowledge) append("rule", library.manager.rulesFor(scope, key))
+            if (library.manager.supportsSynonyms && typeof library.manager.synonymsFor === "function") append("synonym", library.manager.synonymsFor(scope, key))
+            if (library.manager.supportsExamples && typeof library.manager.examplesFor === "function") append("example", library.manager.examplesFor(scope, key))
             if (menu.selecting && library.target?.scope === scope) {
                 const next = entries.find(entry => library.sameItem(entry, library.target))
                 if (next) library.target = next
@@ -260,7 +410,9 @@ Item {
                 readonly property var row: section.rows[index] || ({})
                 readonly property var record: row.item || ({})
                 readonly property string kind: row.kind || ""
-                readonly property string title: record.display_name || record.title || record.name || record.filename || record.path || row.uid || ""
+                readonly property string title: kind === "synonym" ? ((record.synonym || "") + " → " + (record.canonical || ""))
+                    : kind === "example" ? (record.question || record.title || "")
+                    : record.display_name || record.title || record.name || record.filename || record.path || row.uid || ""
                 objectName: "databaseLibrary_" + section.scope + "_" + kind + "_" + row.uid
                 width: list.width
                 implicitHeight: Math.max(Theme.control(28), contentItem.implicitHeight + 6)
@@ -269,7 +421,10 @@ Item {
                 verticalPadding: 0
                 hoverEnabled: true
                 readonly property string status: kind === "table" ? Status.statusText(record, I18n)
-                    : kind === "rule" ? record.content || record.desc || "" : I18n.t(record.state === "ready" ? "已就绪" : record.state || "")
+                    : kind === "rule" ? record.content || record.desc || ""
+                    : kind === "synonym" ? (record.table_name ? record.table_name + (record.column_name ? " · " + record.column_name : "") : I18n.t("同义词"))
+                    : kind === "example" ? I18n.t("已确认范例")
+                    : I18n.t(record.state === "ready" ? "已就绪" : record.state || "")
                 Accessible.name: title + " · " + status
                 onClicked: library.open(row)
                 function context(x, y) {
@@ -298,14 +453,14 @@ Item {
                 contentItem: RowLayout {
                     spacing: 7
                     FileArtwork {
-                        visible: entry.kind !== "rule"
+                        visible: entry.kind === "table" || entry.kind === "document"
                         fileName: entry.title
                         Layout.preferredWidth: Theme.icon(15)
                         Layout.preferredHeight: Theme.icon(15)
                     }
                     Glyph {
-                        visible: entry.kind === "rule"
-                        name: "tool-badge-list"
+                        visible: entry.kind === "rule" || entry.kind === "synonym" || entry.kind === "example"
+                        name: entry.kind === "synonym" ? "link-bold" : entry.kind === "example" ? "check" : "tool-badge-list"
                         color: Theme.accent
                         Layout.preferredWidth: Theme.icon(15)
                         Layout.preferredHeight: Theme.icon(15)

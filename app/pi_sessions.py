@@ -507,6 +507,7 @@ class PiSessionPool(QObject):
         release(record)
         if getattr(record, 'database_clarification', '') and (daemon := getattr(record, 'database_turn_daemon', None)):
             record.database_clarification = ''
+            record.database_clarification_payload = {}
             record.database_turn_daemon = None
             if not daemon.closed.is_set():
                 daemon.worker.submit(daemon.cleanup_documents, record.data_qa_id)

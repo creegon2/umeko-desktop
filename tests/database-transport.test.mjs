@@ -71,6 +71,42 @@ test('ask leaves explicit v0.4 multi-source selection untouched', async t => {
   assert.deepEqual(forwarded.params.arguments, { question: 'multi', sources: ['source-a'], selection: null });
 });
 
+test('v0.5 clarification hints inject exact choice and custom text into ask', async t => {
+  const child = fakeChild();
+  const transport = new LazyDatabaseMcpTransport({
+    databaseVersion: '0.5.0', activate: async () => ({}), createChild: () => child,
+    getTurnHints: () => ({ databaseClarification: { runId: 'run-17', choice: '发货时间', text: '按发货月' } }),
+  });
+  t.after(() => transport.close());
+  await transport.start();
+  await transport.send(call(10, '继续', { run_id: null }));
+  const forwarded = child.sent.find(item => item.method === 'tools/call');
+  const { request_id } = forwarded.params.arguments;
+  assert.match(request_id, /^req_/);
+  assert.equal(forwarded.params._meta.progressToken, request_id);
+  assert.deepEqual(forwarded.params.arguments, {
+    request_id, question: '继续', run_id: 'run-17', choice: '发货时间', text: '按发货月',
+  });
+});
+
+test('MCP progress notifications are forwarded without blocking tool responses', async t => {
+  const child = fakeChild();
+  const events = [];
+  const transport = new LazyDatabaseMcpTransport({ activate: async () => ({}), createChild: () => child,
+    emit: event => events.push(event) });
+  t.after(() => transport.close());
+  await transport.start();
+  await transport.send(call(11, 'progress'));
+  child.message({ jsonrpc: '2.0', method: 'notifications/progress', params: {
+    progressToken: 'run-11', progress: { run_id: 'run-11', stage: 'executing_sql', stage_message: '正在统计' },
+  } });
+  const event = events.find(value => value.type === 'database_progress');
+  assert.equal(event.run_id, 'run-11');
+  assert.equal(event.stage, 'executing_sql');
+  assert.equal(event.stage_message, '正在统计');
+  assert.equal(event.progressToken, 'run-11');
+});
+
 test('concurrent first calls wait for the complete child initialize handshake', async () => {
   let child;
   const output = [];

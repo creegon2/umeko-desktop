@@ -205,7 +205,8 @@ class Materials(ui.DatabaseWidgetOffscreenTests):
             self.assertTrue(selector.isVisible())
             selector.forceActiveFocus()
             QTest.keyClick(self.window, Qt.Key_Down)
-            self.assertEqual(selector.property('currentIndex'), 1)
+            QTest.keyClick(self.window, Qt.Key_Down)
+            self.assertEqual(selector.property('currentIndex'), 2)
             self._find('databaseDescriptionInput').setProperty('text', 'After refunds')
             with patch.object(db, '_start_admin_async') as post:
                 self._click(self._find('databaseDescriptionSave'))

@@ -572,6 +572,7 @@ let activeDatabaseOrdinaryFiles = new Set();
 let activeDatabaseIndexedDocuments = new Set();
 let activeDatabaseIndexedPaths = new Set();
 let activeDatabaseTargetSource;
+let activeDatabaseClarification;
 function normalizeDatabasePath(value, baseCwd) {
   if (typeof value !== "string" || !value) return "";
   let local = value.trim().replace(/^@/, "").trimStart();
@@ -592,6 +593,7 @@ const databaseQueueFields = item => ({
   ...(item?.databaseIndexedDocuments?.length ? { databaseIndexedDocuments: item.databaseIndexedDocuments } : {}),
   ...(item?.databaseDocumentUsages && Object.keys(item.databaseDocumentUsages).length ? { databaseDocumentUsages: item.databaseDocumentUsages } : {}),
   ...(item?.databaseTargetSource ? { databaseTargetSource: item.databaseTargetSource } : {}),
+  ...(item?.databaseClarification && typeof item.databaseClarification === "object" ? { databaseClarification: item.databaseClarification } : {}),
 });
 const databaseQueueText = item => {
   const fields = databaseQueueFields(item);
@@ -1709,9 +1711,19 @@ async function init(input, testExtensions = []) {
               const sessionId = sessionManager.getSessionId();
               const install = () => {
                 const transport = new LazyDatabaseMcpTransport({
-                  emit: event => emit({ ...event, sessionId }),
+                  emit: event => {
+                    // The transport maps MCP notifications/progress into a
+                    // session event so the desktop can update activeAsk while
+                    // the blocking ask call is still running.
+                    if (event?.notification?.method === "notifications/progress") {
+                      emit({ type: "database_progress", ...event, sessionId });
+                    } else emit({ ...event, sessionId });
+                  },
                   getTargetSource: () => activeDatabaseTargetSource,
                   supportsMultisourceAsk: input.databaseSupportsMultisourceAsk === true,
+                  databaseVersion: input.databaseVersion,
+                  supportsAnswerUpdates: input.databaseSupportsAnswerUpdates === true,
+                  getTurnHints: () => ({ databaseClarification: activeDatabaseClarification }),
                 });
                 databaseTransports.set(sessionId, transport);
                 pi.registerMcpServer(DATABASE_SERVER_NAME, { command: "", args: [sessionId], exposure: "direct", timeout: 300 });
@@ -2102,6 +2114,8 @@ async function promptWithInterrupts(first) {
     activeDatabaseTargetSource = next.databaseTargetSource &&
       typeof next.databaseTargetSource.sourceId === "string" ? { sourceId: next.databaseTargetSource.sourceId,
         ...(typeof next.databaseTargetSource.scope === "string" ? { scope: next.databaseTargetSource.scope } : {}) } : undefined;
+    activeDatabaseClarification = next.databaseClarification && typeof next.databaseClarification === "object"
+      ? { ...next.databaseClarification } : undefined;
     try {
       await quoteMemory.run(next.quoteMem, runtime.session, cancelled, async () => {
       const databaseContext = databaseTransports.has(runtime.session.sessionManager.getSessionId())
@@ -2125,6 +2139,7 @@ async function promptWithInterrupts(first) {
       activeDatabaseIndexedDocuments = new Set();
       activeDatabaseIndexedPaths = new Set();
       activeDatabaseTargetSource = undefined;
+      activeDatabaseClarification = undefined;
     }
   });
 }

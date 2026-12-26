@@ -74,7 +74,9 @@ Flickable {
                 readonly property bool terminal: modelData.kind === "terminal"
                 readonly property bool uploading: !!chip.modelData.uploading
                 readonly property string folder: terminal ? modelData.initialFolder || "" : ""
-                readonly property bool databaseTable: !!backend.database && !!backend.database.sessionEnabled && !terminal && modelData.kind === "file" && /\.(xlsx|xls|csv)$/i.test(String(modelData.name || modelData.path || ""))
+                readonly property bool databaseTable: !!backend.database && !!backend.database.sessionEnabled && !terminal && modelData.kind === "file" &&
+                    (/\.(xlsx|xls|csv)$/i.test(String(modelData.name || modelData.path || "")) ||
+                     backend.database.supportsSqliteSnapshot && /\.(sqlite|sqlite3|db)$/i.test(String(modelData.name || modelData.path || "")))
                 readonly property bool documentEnabled: !!backend.database?.installed && !!backend.database?.sessionEnabled && !!backend.database?.supportsDocuments
                 // A staged reference must remain switchable to an ordinary file
                 // after disabling the database or changing engine versions.

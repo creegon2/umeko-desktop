@@ -1,0 +1,124 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Item {
+    id: root
+    objectName: "databaseClarificationCard"
+    property var payload: null
+    property string runId: ""
+    property string selectedChoice: ""
+    property string customText: ""
+    readonly property bool active: !!payload && !!payload.question
+    readonly property bool allowCustom: !!payload && payload.allow_custom === true
+    readonly property var options: payload?.options || []
+    readonly property var evidence: payload ? payload.evidence_preview : null
+    signal submitted(string runId, string choice, string text)
+    signal cancelled(string runId)
+    width: parent ? parent.width : 0
+    visible: active
+    opacity: active ? 1 : 0
+    implicitHeight: active ? cardRect.height : 0
+    onRunIdChanged: { selectedChoice = ""; customText = "" }
+    Behavior on opacity { NumberAnimation { duration: 140 } }
+
+    function submit() {
+        if (!root.runId) return
+        const text = root.customText.trim()
+        if (!root.selectedChoice && root.allowCustom && !text) return
+        if (backend.database && typeof backend.database.submitClarification === "function") backend.database.submitClarification(root.runId, root.selectedChoice, text)
+        else if (backend && typeof backend.submitClarification === "function") backend.submitClarification(root.runId, root.selectedChoice, text)
+        root.submitted(root.runId, root.selectedChoice, text)
+    }
+    function cancel() {
+        if (root.runId) {
+            if (backend.database && typeof backend.database.cancelClarification === "function") backend.database.cancelClarification(root.runId)
+            else if (backend && typeof backend.cancelClarification === "function") backend.cancelClarification(root.runId)
+        }
+        root.cancelled(root.runId)
+    }
+
+    Rectangle {
+        id: cardRect
+        width: root.width
+        height: cardColumn.implicitHeight + 24
+        radius: 12
+        color: Theme.dark ? "#17261c" : "#f2f8f1"
+        border.color: Theme.dark ? "#42684a" : "#c4ddc6"
+        Column {
+            id: cardColumn
+            x: 14; y: 12; width: Math.max(0, parent.width - 28)
+            spacing: 7
+            Text {
+                objectName: "databaseClarificationQuestion"
+                width: parent.width; text: root.payload ? (root.payload.question || "") : ""
+                textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.ink
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold
+            }
+            Text {
+                objectName: "databaseClarificationWhy"
+                width: parent.width; visible: text.length > 0; text: root.payload ? (root.payload.why_it_matters || "") : ""
+                textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.muted
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            }
+            Column {
+                objectName: "databaseClarificationEvidence"
+                width: parent.width; visible: !!root.evidence && (root.evidence.rows || []).length > 0; spacing: 2
+                Text { text: I18n.t("参考数据"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible) }
+                Repeater {
+                    model: root.evidence ? (root.evidence.rows || []).slice(0, 3) : []
+                    delegate: Text {
+                        required property var modelData
+                        width: parent.width
+                        text: (root.evidence.columns || []).map((column, i) => column + "：" + (modelData[i] ?? "")).join("  ·  ")
+                        textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.ink
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                    }
+                }
+            }
+            Column {
+                objectName: "databaseClarificationOptions"
+                width: parent.width; spacing: 5
+                Repeater {
+                    model: root.options
+                    delegate: Rectangle {
+                        required property var modelData
+                        required property int index
+                        width: parent.width; height: Math.max(42, optionText.implicitHeight + 16); radius: 8
+                        color: root.selectedChoice === (modelData.title || "") ? (Theme.dark ? "#2b5635" : "#dceedd") : (Theme.dark ? "#203126" : "#ffffff")
+                        border.color: root.selectedChoice === (modelData.title || "") ? Theme.accent : Theme.line
+                        Row {
+                            anchors.fill: parent; anchors.margins: 8; spacing: 8
+                            Rectangle {
+                                width: 20; height: 20; radius: 10; anchors.verticalCenter: parent.verticalCenter
+                                color: root.selectedChoice === (modelData.title || "") ? Theme.accent : "transparent"
+                                border.color: root.selectedChoice === (modelData.title || "") ? Theme.accent : Theme.muted
+                                Text { anchors.centerIn: parent; text: String.fromCharCode(65 + index); color: root.selectedChoice === (modelData.title || "") ? Theme.buttonText : Theme.muted; font.pixelSize: Theme.font(10, visible) }
+                            }
+                            Column {
+                                id: optionText; width: Math.max(0, parent.width - 28); spacing: 2
+                                Text { width: parent.width; text: modelData.title || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold; wrapMode: Text.Wrap }
+                                Text { width: parent.width; text: modelData.description || ""; visible: text.length > 0; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap }
+                            }
+                        }
+                        // The wire choice is the displayed option.title, never the A/B/C marker.
+                        TapHandler { onTapped: { root.customText = ""; root.selectedChoice = modelData.title || "" } }
+                        Accessible.role: Accessible.RadioButton; Accessible.name: (modelData.title || "") + (modelData.description ? " · " + modelData.description : "")
+                    }
+                }
+            }
+            TextArea {
+                objectName: "databaseClarificationCustomInput"
+                visible: root.allowCustom; width: parent.width; implicitHeight: visible ? 52 : 0
+                placeholderText: I18n.t("也可以输入其他答案")
+                text: root.customText; wrapMode: TextArea.Wrap; onTextChanged: { root.customText = text; if (text.trim().length) root.selectedChoice = "" }
+                background: Rectangle { radius: 7; color: Theme.surface; border.color: parent.activeFocus ? Theme.accent : Theme.line }
+            }
+            Row {
+                width: parent.width; spacing: 8
+                ActionButton { objectName: "databaseClarificationSubmit"; text: I18n.t("确认继续"); enabled: !!root.selectedChoice || (root.allowCustom && root.customText.trim().length > 0); onClicked: root.submit() }
+                ActionButton { objectName: "databaseClarificationCancel"; text: I18n.t("取消"); quiet: true; onClicked: root.cancel() }
+            }
+        }
+    }
+}

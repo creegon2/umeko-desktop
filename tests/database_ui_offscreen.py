@@ -384,7 +384,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             self._click(popup.findChild(QObject, "databaseDeleteConfirmed"))
             delete.assert_called_once_with("sales", "global", "global")
         QTest.qWait(400)
-        self.assertIsNone(_find_descendant(pane, "databaseStarter_0"))
+        self.assertTrue(_find_descendant(pane, "databaseStarter_0").isVisible())
         self.assertNotIn("查看表结构", self._all_text(pane))
         with patch.object(b.database, "previewSource", return_value={}) as show, patch.object(b, "_send") as send:
             self._click(ready)
@@ -458,7 +458,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
                     "rule_proposal": {"desc": "统计收入时排除已退款订单。",
                                       "triggers": ["收入", "退款"]}}))
         proposal_detail = open_trace("proposal-doc")
-        self.assertIsNone(_find_descendant(proposal_detail, "databaseProposalCard"))
+        self.assertTrue(_find_descendant(proposal_detail, "databaseProposalCard").isVisible())
         back_to_log()
         b.database.handle_event(b._view, dict(
             type="database_trace", phase="end", id="mixed", timestamp=2000000000000,
@@ -468,7 +468,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
                         status="success")))
         mixed_card = open_trace("mixed")
         find_in = _find_descendant
-        self.assertIsNone(find_in(mixed_card, "databaseProposalCard"))
+        self.assertTrue(find_in(mixed_card, "databaseProposalCard").isVisible())
         self.assertTrue(find_in(mixed_card, "databaseTraceActions").isVisible())
         # Narrow English Query log card must never overlap row/duration meta with action buttons.
         prev_w = window.width()
@@ -543,7 +543,7 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
         trace_list.positionViewAtBeginning()
         self._wait(lambda: self._find("databaseTraceRow_mixed"), "first row")
         mixed_card = open_trace("mixed")
-        self.assertIsNone(find_in(mixed_card, "databaseProposalCard"))
+        self.assertTrue(find_in(mixed_card, "databaseProposalCard").isVisible())
         back_to_log()
         previous = trace_list.property("count")
         self._click(self._find("databaseClearHistory"))

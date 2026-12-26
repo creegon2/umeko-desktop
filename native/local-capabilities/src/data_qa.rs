@@ -55,7 +55,7 @@ pub fn expanded(path: &Path) -> Result<u64> {
 }
 
 const INVALID: &str = "这个表格文件已损坏或无法读取，请检查文件后重试。";
-const TABLE_FORMAT: &str = "数据库支持 .xlsx、.xls 和 .csv 文件。";
+const TABLE_FORMAT: &str = "数据库支持 .xlsx、.xls、.csv、.sqlite、.sqlite3 和 .db 文件。";
 const ENCRYPTED: &str = "这个表格已加密或受密码保护，请先在 Excel 中取消密码后再导入。";
 const EMPTY_TABLE: &str = "这个文件是空的，没有可学习的表格数据。";
 
@@ -529,6 +529,17 @@ fn inspect_table(path: &Path) -> Result<()> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
+    if matches!(ext.as_str(), "sqlite" | "sqlite3" | "db") {
+        let mut file = File::open(path)?;
+        if file.metadata()?.len() == 0 {
+            bail!(EMPTY_TABLE)
+        }
+        let mut header = [0; 16];
+        if file.read_exact(&mut header).is_err() || &header != b"SQLite format 3\0" {
+            bail!("无法识别 SQLite 文件，请选择未加密的 SQLite 数据库。")
+        }
+        return Ok(());
+    }
     if !matches!(ext.as_str(), "csv" | "xlsx" | "xls") {
         bail!(TABLE_FORMAT)
     }
@@ -1121,6 +1132,21 @@ mod tests {
         put_u32(&mut file, sector * 4, ENDOFCHAIN);
         file
     }
+    #[test]
+    fn sqlite_requires_complete_magic() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for name in ["data.sqlite", "data.SQLITE3", "data.db"] {
+            let path = dir.path().join(name);
+            for invalid in [b"".as_slice(), b"SQLite format 3", b"SQLite format 2\0"] {
+                fs::write(&path, invalid)?;
+                assert!(inspect_table(&path).is_err());
+            }
+            fs::write(&path, b"SQLite format 3\0")?;
+            inspect_table(&path)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn rejects_empty_password_and_legacy() -> Result<()> {
         let dir = tempfile::tempdir()?;

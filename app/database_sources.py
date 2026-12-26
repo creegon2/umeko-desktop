@@ -15,6 +15,9 @@ class SourceOperations:
     def preflight(self, record, files):
         if self.b.store.data['agent'].get('safeMode'):
             raise ValueError('安全模式下数据库暂停使用。关闭安全模式后即可继续。')
+        from .database import SQLITE_SUFFIXES
+        if any(Path(item['path']).suffix.lower() in SQLITE_SUFFIXES for item in files) and not self.supportsSqliteSnapshot:
+            raise ValueError('请更新数据库引擎后再添加 SQLite 文件。')
         self._engine_paths()
         self.manager._request(self.manager._root, 'table-check', path=str(self.daemon.home),
                               paths=[str(item['path']) for item in files])

@@ -15,6 +15,13 @@ When Database is enabled in this chat, you have direct access to four local Data
 
 `ask` also answers questions from indexed reference documents and business rules, including a zero-table document-only question. With the v0.4 engine, pass `sources` for an explicit set of sources or `selection="all_ready"` to query every ready source in the selected scope. Preserve citations as returned and describe quotes as verbatim only when the citation says `verbatim == true`.
 
+## Database v0.5
+
+- Use only capabilities advertised by this engine. With `sqlite_snapshot_v1`, a local `.sqlite`, `.sqlite3` or `.db` attachment marked for Database can be added the same way as a spreadsheet. The engine imports a managed read-only snapshot. Ordinary documents remain ordinary unless the user selects them as references.
+- When a clarification is suspended, resume the same `run_id`. Send the exact option title in `choice`, never the letter. For a custom reply use the user's words as the question. Desktop forwards the reply text and supplies the request ID and delivery mode.
+- Progress describes actual stages. A higher answer revision replaces the previous result. Use the current main frame for export. A preview is partial and a null number check provides no verification. Use the read-only diagnosis summary for errors when available.
+- Use `widget_database` to list `saved_questions` and manage `synonym` or `example` records. Respect read-only scopes. Require explicit approval and `confirm=true` for writes. Only use `verified_by_user=true` when the user has reviewed the question, SQL and referenced tables.
+
 ## When to Prefer Database Tools Over Ad-Hoc Scripts
 - Always prefer these Database tools over writing ad-hoc Python/shell scripts when answering factual spreadsheet questions, multi-sheet joins, aggregations, rankings, reconciliations, or full-row detail exports. Database builds a structured index, executes verified read-only SQL, records every query into the chat's Query log panel, and exports full results without stuffing raw rows into model context.
 - If the user asks for charts, slides, or formatted Excel workbooks after getting the data, query and export via `ask` first, then use ordinary file/office tools on the exported CSV.

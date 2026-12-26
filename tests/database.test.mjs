@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LazyDatabaseMcpTransport, DATABASE_SERVER_NAME, DATABASE_TOOLS, DATABASE_TOOLS_V030, DATABASE_TOOLS_V040 } from '../runtime/database-mcp.mjs';
+import { LazyDatabaseMcpTransport, DATABASE_SERVER_NAME, DATABASE_TOOLS, DATABASE_TOOLS_V030, DATABASE_TOOLS_V040, DATABASE_TOOLS_V050 } from '../runtime/database-mcp.mjs';
 import { McpConnectionPool } from '../runtime/mcp-connection-pool.mjs';
 import { McpClient } from '../runtime/node_modules/@earendil-works/pi-mcp/dist/client.js';
 import { McpServerConnection, createDefaultTransport } from '../runtime/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js';
@@ -43,6 +43,22 @@ test('Cold multisource capability selects the v4 list without activating a daemo
   await transport.close();
 });
 
+test('Cold protocol dispatch exposes the matching v0.3, v0.4 and v0.5 schemas', async () => {
+  for (const [version, expected] of [['0.3.0', DATABASE_TOOLS_V030], ['0.4.0', DATABASE_TOOLS_V040], ['0.5.0', DATABASE_TOOLS_V050]]) {
+    const events = [];
+    const transport = new LazyDatabaseMcpTransport({ databaseVersion: version, emit: event => events.push(event) });
+    transport.onMessage(event => events.push(event));
+    await transport.start();
+    await transport.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+    await transport.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    assert.equal(events.find(event => event.id === 1).result.serverInfo.version, version);
+    assert.deepEqual(events.find(event => event.id === 2).result.tools, expected);
+    await transport.close();
+  }
+  assert.deepEqual(Object.keys(DATABASE_TOOLS_V050[3].inputSchema.properties).sort(),
+    ['choice', 'delivery', 'question', 'request_id', 'run_id', 'scope', 'selection', 'source', 'sources'].sort());
+});
+
 async function assertSchemaParity(executable) {
   const home = mkdtempSync(join(tmpdir(), `rubik-schema-`));
   const child = spawn(executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: {
@@ -59,7 +75,7 @@ async function assertSchemaParity(executable) {
   try {
     const initialized = await request({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
     const version = initialized.result.serverInfo.version;
-    const expectedTools = new Map([['0.3.0', DATABASE_TOOLS_V030], ['0.4.0', DATABASE_TOOLS_V040]]).get(version);
+    const expectedTools = new Map([['0.3.0', DATABASE_TOOLS_V030], ['0.4.0', DATABASE_TOOLS_V040], ['0.5.0', DATABASE_TOOLS_V050]]).get(version);
     assert.ok(expectedTools, 'Unsupported Rubik schema version: ' + version);
     const listed = await request({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     assert.deepEqual(listed.result.tools, expectedTools);
@@ -70,11 +86,12 @@ async function assertSchemaParity(executable) {
   }
 }
 
-test('Database schemas match the promoted Rubik v0.3.0 and v0.4.0 stdio handshakes', {
-  skip: !process.env.RUBIK_V030_EXE && !process.env.RUBIK_V040_EXE,
+test('Database schemas match the promoted Rubik v0.3.0, v0.4.0 and v0.5.0 stdio handshakes', {
+  skip: !process.env.RUBIK_V030_EXE && !process.env.RUBIK_V040_EXE && !process.env.RUBIK_V050_EXE,
 }, async () => {
   if (process.env.RUBIK_V030_EXE) await assertSchemaParity(process.env.RUBIK_V030_EXE);
   if (process.env.RUBIK_V040_EXE) await assertSchemaParity(process.env.RUBIK_V040_EXE);
+  if (process.env.RUBIK_V050_EXE) await assertSchemaParity(process.env.RUBIK_V050_EXE);
 });
 
 test('Database pool entries are isolated even with identical workspace configuration', async () => {

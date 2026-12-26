@@ -81,6 +81,18 @@ def _file(db, value, extensions):
 
 
 def _library(db, scopes, args):
+    if args.get('kind') == 'saved_question':
+        rows = []
+        for scope, key in scopes.items():
+            if scope not in ('project', 'global'):
+                continue
+            if not key:
+                continue
+            for item in db.listSavedQuestions(scope, key):
+                row = dict(item)
+                row.update(scope=scope, kind='saved_question', id=row.get('id'))
+                rows.append(row)
+        return dict(_page(rows, args), loading=[])
     items, pending = [], []
     for scope, key in scopes.items():
         if not key:
@@ -91,6 +103,10 @@ def _library(db, scopes, args):
         if db.supportsKnowledge:
             groups['rule'] = db.rulesFor(scope, key)
             groups['description'] = db.descriptionsFor(scope, key, '')
+        if getattr(db, 'supportsSynonyms', False):
+            groups['synonym'] = db.synonymsFor(scope, key)
+        if getattr(db, 'supportsExamples', False):
+            groups['example'] = db.examplesFor(scope, key)
         if (scope, key) in db._pending or (scope, key) in db._knowledge_pending:
             pending.append(scope)
         for kind, rows in groups.items():
@@ -102,8 +118,10 @@ def _library(db, scopes, args):
                     continue
                 item = dict(scope=scope, kind=kind, id=uid)
                 fields = ('name', 'filename', 'display_name', 'title', 'state', 'progress', 'pending_rebuild',
-                          'enabled', 'logical_source_id', 'table_name', 'column_name', 'rule_key')
-                if kind in ('description', 'rule'):
+                          'enabled', 'logical_source_id', 'table_name', 'column_name', 'rule_key',
+                          'synonym', 'canonical', 'question', 'sql', 'referenced_tables',
+                          'verified_by_user', 'notes', 'revision', 'updated_at')
+                if kind in ('description', 'rule', 'synonym', 'example'):
                     fields += ('content', 'triggers')
                 if args.get('id'):
                     fields += ('tables', 'warnings')
@@ -116,11 +134,14 @@ def execute(manager, args, reply, *, active=lambda: True):
     """Always resolve scope IDs from the active chat, never from model input."""
     db = manager.b.database
     record = manager.b._view
-    if set(args) - {'action', 'id', 'scope', 'kind', 'path', 'section', 'confirm', 'payload', 'offset', 'limit'}:
+    if set(args) - {'action', 'id', 'scope', 'kind', 'path', 'section', 'confirm', 'payload',
+                    'question', 'offset', 'limit'}:
         raise ValueError('Unexpected Database parameter.')
     action = args['action']
     scope = args.get('scope', 'session')
     keys = {'session': db.sessionId, 'project': db.workspaceScopeId, 'global': 'global'}
+    for entry in getattr(db, 'extraScopes', ()):
+        keys.setdefault(entry['scope'], entry['scope_id'])
     if scope not in keys or (scope == 'project' and not keys[scope]):
         raise ValueError('Unsupported Database scope.')
     key = keys[scope]
@@ -130,7 +151,10 @@ def execute(manager, args, reply, *, active=lambda: True):
         raise ValueError('Invalid resource id.')
     if action == 'status':
         return reply(dict(status=db.status, documents=db.supportsDocuments, knowledge=db.supportsKnowledge,
-                          preview=db.supportsKnowledgePreview, needs_restart=db.engineVersionMismatch))
+                          preview=db.supportsKnowledgePreview,
+                          synonyms=getattr(db, 'supportsSynonyms', False),
+                          examples=getattr(db, 'supportsExamples', False),
+                          saved_questions=True, needs_restart=db.engineVersionMismatch))
     if action == 'show':
         section = args.get('section', 'library')
         if section not in ('library', 'history', 'settings') or not manager.openPage('database'):
@@ -143,7 +167,19 @@ def execute(manager, args, reply, *, active=lambda: True):
             for name, owner in scopes.items():
                 if owner:
                     db.refreshSources(name, owner)
-        return reply(_library(db, scopes, args))
+        result = _library(db, scopes, args)
+        if not args.get('kind'):
+            result['saved_questions'] = []
+            for name, owner in scopes.items():
+                if name not in ('project', 'global'):
+                    continue
+                if not owner:
+                    continue
+                for item in db.listSavedQuestions(name, owner):
+                    row = dict(item)
+                    row.update(scope=name, kind='saved_question', id=row.get('id'))
+                    result['saved_questions'].append(row)
+        return reply(result)
     export_action = action in ('copy_sql', 'open_csv', 'reveal_csv')
     if (export_action or action in ('history', 'clear_history', 'dismiss')) and scope != 'session':
         raise ValueError('History is scoped to the current chat.')
@@ -199,6 +235,8 @@ def execute(manager, args, reply, *, active=lambda: True):
         return reply(dict(revealed=True))
     if action in ('delete', 'replace', 'clear_history', 'commit', 'accept', 'update') and args.get('confirm') is not True:
         raise ValueError('Obtain user approval first, then set confirm=true.')
+    if kind in ('synonym', 'example') and action in ('add', 'update', 'delete', 'save') and args.get('confirm') is not True:
+        raise ValueError('Obtain user approval first, then set confirm=true.')
     if action == 'clear_history':
         if not db.clearHistory():
             raise ValueError('Could not clear query history.')
@@ -208,6 +246,39 @@ def execute(manager, args, reply, *, active=lambda: True):
     payload = args.get('payload', {})
     if not isinstance(payload, dict):
         raise ValueError('payload must be an object.')
+
+    if action in ('save_question', 'delete_saved_question') and args.get('confirm') is not True:
+        raise ValueError('Obtain user approval first, then set confirm=true.')
+    if action == 'save_question':
+        if not args.get('question') and not payload.get('question'):
+            raise ValueError('Provide a question to save.')
+        item = dict(payload)
+        item.setdefault('question', args.get('question'))
+        item = db.saveQuestion(scope, key, item)
+        return reply(item)
+    if action == 'delete_saved_question':
+        if not uid:
+            raise ValueError('Provide a saved question id.')
+        return reply(dict(deleted=db.deleteSavedQuestion(scope, key, uid)))
+
+    if kind in ('synonym', 'example') and action in ('add', 'save', 'update', 'delete'):
+        supported = getattr(db, 'supportsSynonyms' if kind == 'synonym' else 'supportsExamples', db.supportsKnowledge)
+        if not supported:
+            raise ValueError('This Database engine does not support knowledge extensions.')
+        target_kind = 'synonyms' if kind == 'synonym' else 'examples'
+        if action == 'delete':
+            fn = db._knowledge_mutation
+            return fn(scope, key, target_kind, None, uid,
+                      after=lambda result: reply(dict(deleted=True)),
+                      error_after=lambda error: reply(error=error))
+        item = dict(payload)
+        if uid:
+            item['id'] = uid
+        normalizer = db._normalized_synonym if kind == 'synonym' else db._normalized_example
+        item = normalizer(item)
+        return db._knowledge_mutation(scope, key, target_kind, item, item.get('id', ''),
+                                      after=lambda result: reply(result or dict(applied=True)),
+                                      error_after=lambda error: reply(error=error))
     if action in ('preview', 'preview_status', 'commit', 'cancel'):
         if not db.supportsKnowledgePreview:
             raise ValueError('Knowledge import requires an updated Database engine.')

@@ -1,0 +1,98 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ColumnLayout {
+    id: root
+    required property var manager
+    required property var trace
+    property string kind: "rule"
+    readonly property var proposal: (kind === "rule" ? trace.rule_proposal : trace.description_proposal) || ({})
+    readonly property bool available: Object.keys(proposal).length > 0 && !trace.proposal_state?.[kind]
+    property string scope: proposal.scope || trace.scope || "session"
+    property string scopeId: proposal.scope_id || trace.scope_id || ""
+    property string titleValue: proposal.title || proposal.name || ""
+    property string contentValue: proposal.content || proposal.desc || proposal.description || ""
+    spacing: 7
+    visible: available
+    objectName: "databaseProposalCard"
+
+    onProposalChanged: {
+        titleValue = proposal.title || proposal.name || ""
+        contentValue = proposal.content || proposal.desc || proposal.description || ""
+        scope = proposal.scope || trace.scope || "session"
+        scopeId = proposal.scope_id || trace.scope_id || ""
+    }
+
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: card.implicitHeight + 20
+        color: Theme.accentBg
+        radius: 9
+        border.color: Theme.line
+        ColumnLayout {
+            id: card
+            x: 10
+            y: 10
+            width: parent.width - 20
+            spacing: 7
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t(kind === "rule" ? "建议保存为业务规则" : "建议补充字段说明")
+                color: Theme.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(12)
+                font.weight: Font.DemiBold
+            }
+            TextField {
+                id: titleField
+                objectName: "databaseProposalTitle"
+                Layout.fillWidth: true
+                visible: root.kind === "rule"
+                text: root.titleValue
+                placeholderText: I18n.t("规则名称")
+                onTextChanged: root.titleValue = text
+            }
+            TextArea {
+                id: contentField
+                objectName: "databaseProposalContent"
+                Layout.fillWidth: true
+                text: root.contentValue
+                placeholderText: I18n.t("说明内容")
+                wrapMode: TextEdit.Wrap
+                selectByMouse: true
+                implicitHeight: Math.min(100, Math.max(48, contentHeight + 12))
+                onTextChanged: root.contentValue = text
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("保存前可编辑内容")
+                    color: Theme.muted
+                    font.pixelSize: Theme.font(10)
+                }
+                ActionButton {
+                    objectName: "databaseProposalDismiss"
+                    text: I18n.t("忽略")
+                    quiet: true
+                    onClicked: if (root.manager && typeof root.manager.dismissProposal === "function") root.manager.dismissProposal(root.trace.run_id || root.trace.id || "", root.kind)
+                }
+                ActionButton {
+                    objectName: "databaseProposalAccept"
+                    text: I18n.t("保存")
+                    primary: true
+                    enabled: root.manager.scopeWritable(root.scope) && !!root.contentValue.trim()
+                             && (root.kind !== "rule" || !!String(root.titleValue).trim())
+                    onClicked: {
+                        if (!root.manager || typeof root.manager.acceptProposal !== "function") return
+                        const payload = Object.assign({}, root.proposal, {content: root.contentValue})
+                        if (root.kind === "rule") payload.title = root.titleValue
+                        root.manager.acceptProposal(root.trace.run_id || root.trace.id || "", root.kind,
+                                                    root.scope, root.scopeId, payload)
+                    }
+                }
+            }
+        }
+    }
+}

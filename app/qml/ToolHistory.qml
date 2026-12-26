@@ -14,6 +14,11 @@ Column {
     property var selectionController: null
     property int messageIndex: -1
     property int blockOffset: 0
+    readonly property var databaseManager: backend && backend.database ? backend.database : null
+    readonly property var activeDatabaseAsk: databaseManager ? databaseManager.activeAsk : null
+    readonly property bool databaseToolRunning: tools.some(tool => tool &&
+        (tool.name === "mcp__umeko_database__ask" || tool.name === "database.ask") && tool.state === "running")
+    readonly property bool databaseProgressVisible: databaseToolRunning && !!activeDatabaseAsk && activeDatabaseAsk.running === true
     readonly property var actualTools: tools.filter(tool => tool.state !== "preparing")
     readonly property var preparingTool: tools.find(tool => tool.state === "preparing")
     readonly property var pendingCalls: preparingTool?.calls || []
@@ -29,10 +34,18 @@ Column {
     readonly property int failures: actualTools.filter(tool => tool.state === "error").length
     readonly property bool commandsOnly: actualTools.length > 0 && actualTools.every(tool => command(tool.name))
         && (!handingOff || pendingCalls.every(tool => command(tool.name)))
+    readonly property string databaseProgressText: {
+        if (!databaseProgressVisible) return ""
+        const stage = activeDatabaseAsk.stage_message || activeDatabaseAsk.stage || (I18n.language === "en" ? "Querying database" : "正在查询数据库")
+        return stage + " · " + Math.floor(databaseElapsedMs() / 1000) + "s"
+    }
     readonly property string summary: [executionSummary(), preparation,
-        describeBatch && actualTools.length > 1 ? batchPreview() : ""].filter(Boolean).join(" · ")
+        describeBatch && actualTools.length > 1 ? batchPreview() : "", databaseProgressText].filter(Boolean).join(" · ")
     spacing: 2
-    visible: tools.length > 0
+    visible: tools.length > 0 || databaseProgressVisible
+    function databaseElapsedMs() {
+        return Number((root.activeDatabaseAsk || {}).elapsed_ms || 0)
+    }
     onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, actualTools.length)
     function command(name) { return name === "bash" || name === "powershell" }
     function openFile(tool) {
@@ -215,6 +228,22 @@ Column {
         Accessible.role: root.actualTools.length ? Accessible.Button : Accessible.StaticText
         Accessible.name: root.summary
         Accessible.description: root.actualTools.length ? (root.expanded ? I18n.t("已展开") : I18n.t("已折叠")) : ""
+    }
+    Item {
+        objectName: "databaseLiveProgress"
+        visible: root.databaseProgressVisible
+        width: root.width
+        height: visible ? Theme.control(21) : 0
+        Row {
+            anchors.fill: parent; spacing: 6
+            ActivitySpinner { width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
+            Text {
+                width: Math.max(0, parent.width - Theme.icon(18)); anchors.verticalCenter: parent.verticalCenter
+                text: root.databaseProgressText; textFormat: Text.PlainText; elide: Text.ElideRight
+                color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            }
+        }
+        Accessible.role: Accessible.Status; Accessible.name: root.databaseProgressText
     }
     Repeater {
         model: root.expanded || root.flat ? root.actualTools.length : 0

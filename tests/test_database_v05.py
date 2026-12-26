@@ -1,0 +1,220 @@
+"""Offline run transport, controller, revision and knowledge contracts."""
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import Mock
+
+from app.controller_runtime import PiControllerMixin
+from app.database import DatabaseManager
+from app.database_backend import DatabaseRunStream, csv_preview
+from tests import test_database, test_database_knowledge
+
+
+class ExperienceTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fixture = test_database.DatabaseManagerTests()
+        self.addCleanup(fixture.doCleanups)
+        self.host = fixture.make_backend(self.root)
+        self.db = DatabaseManager(self.host)
+        self.addCleanup(self.db.close)
+        self.record = self.host._view
+        self.record.data_qa_id = 'a' * 16
+        self.db._disk = dict(bridge_version='0.5.0', capabilities=[
+            'run_events_v1', 'run_snapshot_v1', 'frame_preview_v1', 'clarification_choice_v1',
+            'answer_updates_v1', 'sqlite_snapshot_v1', 'knowledge_synonyms_v1',
+            'knowledge_examples_v1', 'diagnosis_summary_v1'])
+
+    def test_capability_intersection(self):
+        names = ('RunEvents', 'FramePreview', 'ClarificationChoice', 'AnswerUpdates', 'SqliteSnapshot',
+                 'Synonyms', 'Examples', 'DiagnosisSummary')
+        self.assertTrue(all(getattr(self.db, 'supports' + name) for name in names))
+        self.db.daemon.live = Mock(return_value=True)
+        self.db.daemon.health_info = dict(bridge_version='0.4.0', capabilities=['documents_v1'])
+        self.assertFalse(any(getattr(self.db, 'supports' + name) for name in names))
+
+    def test_read_only_backend(self):
+        backend = Mock(local=False, extra_scopes=[dict(scope='shared', scope_id='abc', title='Shared')])
+        backend.scope_writable.return_value = False
+        backend.capabilities.return_value = []
+        db = DatabaseManager(self.host, backend)
+        self.addCleanup(db.close)
+        db._submit = lambda work, done: done(work(), None)
+        backend.list_sources.return_value = [dict(source_id='logical')]
+        self.assertEqual(db.sourcesFor('shared', 'abc')[0]['source_id'], 'logical')
+        with self.assertRaises(ValueError):
+            db._scope_key('shared', 'abc', True)
+        db.saveSynonym('shared', 'abc', dict(synonym='alias', canonical='column'))
+        backend.save_knowledge.assert_not_called()
+
+    def test_stale_answers_cannot_restore_previous_export_or_badge(self):
+        old = dict(run_id='r', revision=1, answer='one', main_frame_id='a', csv_path='old.csv',
+                   number_check=dict(status='verified'), followups=['old'], chart={'kind': 'bar'})
+        latest = dict(run_id='r', revision=2, answer='two', main_frame_id='b', number_check=None,
+                      sql_frames=[dict(frame_id='b')], citations=[], warnings=[], export={'status': 'not_requested'})
+        row, = self.db._reconcile([old], [latest, old, dict(run_id='r', csv_path='old.csv', status='ok')])
+        self.assertEqual(row['answer'], 'two')
+        for key in ('csv_path', 'number_check', 'chart', 'followups'):
+            self.assertFalse(row.get(key))
+
+    def test_csv_is_bounded_and_preserves_digits(self):
+        file = self.root / 'preview.csv'
+        file.write_text('id,amount\n' + '999999999999999999,10.50\n' * 105, encoding='utf-8-sig')
+        result = csv_preview(dict(csv_path=str(file), row_count=105), 50)
+        self.assertTrue(result['truncated'])
+        self.assertEqual(len(result['rows']), 50)
+        self.assertEqual(result['rows'][0], ['999999999999999999', '10.50'])
+
+    def test_clarification_title_and_custom_text(self):
+        controller = PiControllerMixin()
+        sent = []
+        def send(text):
+            sent.append(controller._database_send_fields(self.record, text, [])[0]['databaseClarification'])
+            return True
+        self.host.send = send
+        for status in ('suspended', 'clarify'):
+            self.db.handle_event(self.record, dict(type='database_trace', phase='end', id='call',
+                result=dict(run_id='r', status=status, clarification=dict(question='Which?', allow_custom=True,
+                            options=[dict(title='Order date')], evidence_preview={'rows': [['sample']]}))))
+            self.assertEqual(self.db.pendingClarification['evidence_preview']['rows'], [['sample']])
+            self.assertFalse(self.db.submitClarification('r', 'A', ''))
+            if status == 'suspended':
+                self.assertTrue(self.db.submitClarification('r', 'Order date', ''))
+            else:
+                self.assertTrue(self.db.submitClarification('r', '', 'custom'))
+            self.assertFalse(self.db.pendingClarification)
+        self.assertEqual(sent, [dict(runId='r', choice='Order date', text=''), dict(runId='r', choice='', text='custom')])
+
+    def test_progress_replaces_snapshot_before_and_after_tool_completion(self):
+        with unittest.mock.patch.object(DatabaseRunStream, 'start'):
+            self.db.handle_event(self.record, dict(type='database_trace', phase='start', id='call',
+                                                   args=dict(question='Total?')))
+            self.assertTrue(self.db.activeAsk['running'])
+            self.db.handle_event(self.record, dict(type='database_progress', request_id='request',
+                                                   run_id='r', stage='executing_sql'))
+            self.assertEqual(self.db.activeAsk['stage'], 'executing_sql')
+            stream = self.db._streams[self.record.key]
+            first = dict(run_id='r', revision=1, status='done', auxiliary_pending=True, answer='initial',
+                         main_frame_id='a', export=dict(status='ready', csv_path='old.csv'))
+            self.db._run_event(self.record, stream, dict(type='answer.ready', payload=first))
+            self.db.handle_event(self.record, dict(type='database_trace', phase='end', id='call', result=first))
+            self.assertTrue(self.db.activeAsk['running'])
+            self.db._run_event(self.record, stream, dict(type='answer.updated', payload=dict(
+                run_id='r', revision=2, status='done', auxiliary_pending=False, answer='updated',
+                main_frame_id='b', export=dict(status='not_requested', csv_path=None))))
+            row, = self.db.traceRows('')
+            self.assertEqual(row['answer'], 'updated')
+            self.assertFalse(row.get('csv_path'))
+            self.assertFalse(self.db.activeAsk)
+            self.assertTrue(stream.stopped.is_set())
+
+    def test_resume_skips_previous_clarification_event(self):
+        with unittest.mock.patch.object(DatabaseRunStream, 'start'):
+            for call in ('first', 'resumed'):
+                self.db.handle_event(self.record, dict(type='database_trace', phase='start', id=call,
+                                                       args=dict(question='Total?', run_id='r')))
+                stream = self.db._streams[self.record.key]
+                if call == 'first':
+                    self.db._run_event(self.record, stream, dict(type='clarification.required', seq=9,
+                        payload=dict(clarification=dict(question='Which?'))))
+                else:
+                    self.assertEqual(stream.after, 9)
+
+    def test_live_knowledge_paths_and_explicit_review(self):
+        example = dict(question='How many?', sql='select count(*) from sales', referenced_tables=['sales'])
+        with self.assertRaises(ValueError):
+            self.db._normalized_example(example)
+        body = self.db._normalized_example(dict(example, verified_by_user=True))
+        request = self.db.daemon.request = Mock(return_value={})
+        backend = self.db.backend
+        backend.save_knowledge('global', 'global', 'examples', body)
+        request.assert_called_with('POST', '/admin/scopes/global/examples', body)
+        update = dict(body, id='item')
+        backend.save_knowledge('global', 'global', 'examples', update)
+        request.assert_called_with('PUT', '/admin/scopes/global/examples/item', update)
+        backend.delete_knowledge('session', 's', 'synonyms', 'item')
+        request.assert_called_with('DELETE', '/admin/sessions/s/synonyms/item')
+
+    def test_cancel_cleanup(self):
+        self.record.database_turn_daemon = self.db.daemon
+        self.db._clarification(self.record, dict(status='suspended', run_id='r', clarification={'question': 'q'}))
+        self.db.backend.cancel_run = Mock()
+        self.db.daemon.cleanup_documents = Mock()
+        self.db.cancelClarification('r')
+        self.db.daemon.worker.submit(lambda: None).result(3)
+        self.db.backend.cancel_run.assert_called_once_with(self.db.sessionId, 'r')
+        self.db.daemon.cleanup_documents.assert_called_once_with(self.db.sessionId)
+        self.assertFalse(self.db.pendingClarification)
+
+    def test_saved_questions_survive_restart(self):
+        self.db.saveQuestion('global', 'global', dict(question='总计', source_id='s'))
+        other = DatabaseManager(self.host)
+        self.addCleanup(other.close)
+        row, = other.listSavedQuestions('global', 'global')
+        self.assertEqual(row['question'], '总计')
+        self.assertFalse(other.listSavedQuestions('project', self.db.workspaceScopeId))
+        other.deleteSavedQuestion('global', 'global', row['id'])
+        self.assertFalse(other.listSavedQuestions('global', 'global'))
+
+    def test_cold_knowledge(self):
+        fixture = test_database_knowledge.KnowledgeColdReadTests()
+        fixture.home = self.db.daemon.home
+        fixture.home.mkdir(parents=True, exist_ok=True)
+        fixture._db()
+        db = sqlite3.connect(fixture.home / 'knowledge.sqlite3')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE synonyms(id TEXT, scope TEXT, scope_id TEXT, synonym TEXT, canonical TEXT, enabled INTEGER);
+            INSERT INTO synonyms VALUES ('1','global','global','GMV','Sales',1);
+            INSERT INTO synonyms VALUES ('2','project','private','A','B',1);
+            CREATE TABLE examples(id TEXT, scope TEXT, scope_id TEXT, question TEXT, sql TEXT,
+                                  referenced_tables_json TEXT, verified_by_user INTEGER, enabled INTEGER);
+            INSERT INTO examples VALUES ('1','global','global','Count','SELECT COUNT(*) FROM t','["t"]',1,1);
+        """)
+        values = self.db._cold_knowledge('global', 'global')
+        self.assertEqual([r['synonym'] for r in values['synonyms']], ['GMV'])
+        self.assertEqual(values['examples'][0]['referenced_tables'], ['t'])
+
+    def test_sse_recovery_does_not_block_admin_worker(self):
+        requests, events = [], []
+        connected, release = threading.Event(), threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                if 'after=0' in self.path:
+                    connected.set()
+                    release.wait(3)
+                    data = dict(seq=1, run_id='r', type='stage.changed', payload={'stage': 'analyzing'})
+                elif 'after=2' in self.path:
+                    data = dict(seq=3, run_id='r', type='answer.updated',
+                                payload=dict(status='done', revision=2, answer='ready'))
+                else:
+                    self.wfile.write(b'{"run_id":"r","last_seq":2,"revision":1,"status":"running"}')
+                    return
+                self.wfile.write(b'data: ' + json.dumps(data).encode() + b'\n\n')
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.db.daemon.port = server.server_port
+        self.db.daemon.admin = 'fixture'
+        stream = DatabaseRunStream(self.db.backend, 's', 'r', events.append)
+        stream.start()
+        self.assertTrue(connected.wait(3))
+        self.assertEqual(self.db.daemon.worker.submit(self.db.backend.get_run, 's', 'r').result(2)['last_seq'], 2)
+        release.set()
+        stream.join(4)
+        self.assertFalse(stream.is_alive())
+        self.assertEqual([e['type'] for e in events], ['stage.changed', 'snapshot', 'answer.updated'])
+        self.assertEqual(requests[-1], '/admin/sessions/s/runs/r/events?after=2')
