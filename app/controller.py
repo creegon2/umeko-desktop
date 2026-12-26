@@ -57,7 +57,7 @@ from .provider_plugins import ProviderPlugins
 from .api_keys import KeyCatalog, generate_key, key_summary, lan_addresses, make_key
 from .pi_management import PiManagement
 from .message_attachments import split_attachments
-from .database import TABLE_SUFFIXES, check_tables
+from .database import SQLITE_SUFFIXES, TABLE_SUFFIXES, check_tables
 
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
@@ -2427,8 +2427,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("无法读取附件")
         database = getattr(self, 'database', None)
         if added and database is not None and database.enabled_for(self._view):
+            table_suffixes = (TABLE_SUFFIXES if getattr(database, 'supportsSqliteSnapshot', False)
+                              else tuple(suffix for suffix in TABLE_SUFFIXES if suffix not in SQLITE_SUFFIXES))
             tables = [item for item in added if item.get('kind') == 'file'
-                      and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
+                      and Path(item.get('path', '')).suffix.lower() in table_suffixes]
             rejected, errors = check_tables(database, self._view, tables)
             for item in rejected:
                 self._view.attachments.remove(item)
@@ -2585,7 +2587,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not item or item.get('kind') != 'file':
             return False
         suffix = Path(item.get('path', '')).suffix.lower()
-        is_table = suffix in TABLE_SUFFIXES
+        table_suffixes = (TABLE_SUFFIXES if getattr(self.database, 'supportsSqliteSnapshot', False)
+                          else tuple(value for value in TABLE_SUFFIXES if value not in SQLITE_SUFFIXES))
+        is_table = suffix in table_suffixes
         is_document = suffix in DOCUMENT_SUFFIXES
         if not is_table and not is_document:
             return False

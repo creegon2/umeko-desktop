@@ -16,7 +16,7 @@ from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
-from .database import TABLE_SUFFIXES, check_tables
+from .database import SQLITE_SUFFIXES, TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
 from .task_recovery import sanitize_queued_inputs
@@ -878,7 +878,7 @@ class PiControllerMixin:
         self.piCommandStarted.emit(record, action)
         return True
 
-    def _stage_database_documents(self, record, text, steering, documents):
+    def _stage_database_documents(self, record, text, steering, documents, deferred_fields=None):
         database = self.database
         if record.phase == 'running' or record.stop_token:
             self.toast.emit('请等待当前回答完成后，再发送包含参考文档的消息。')
@@ -910,7 +910,16 @@ class PiControllerMixin:
                     and record.workspace == original_workspace and database._key(record) == key
                     and not record.busy and not record.stop_token and database.enabled_for(record)):
                 fields, _ = self._database_send_fields(record, text, snapshot)
+                # Clarification choices are transient while documents upload.
+                # Preserve the captured payload even when submitClarification
+                # has already released database_choice in its cleanup path.
+                if isinstance(deferred_fields, dict) and deferred_fields.get('databaseClarification'):
+                    fields['databaseClarification'] = dict(deferred_fields['databaseClarification'])
                 if self._send(text, steering, _database_fields=fields, _database_documents_ready=True):
+                    if fields.get('databaseClarification'):
+                        finish_run = getattr(database, 'end_run', None)
+                        if callable(finish_run):
+                            finish_run(record)
                     if any(item['databaseUsage'] == 'turn_ref' for item in batch):
                         record.database_turn_daemon = database.daemon
                     for item, (doc_id, _) in zip(batch, uploaded):
@@ -948,7 +957,9 @@ class PiControllerMixin:
         table_files = [item for item in attachments
                        if isinstance(item, dict)
                        and item.get('databaseUsage', 'database') == 'database'
-                       and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
+                       and Path(item.get('path', '')).suffix.lower() in (
+                           TABLE_SUFFIXES if getattr(self.database, 'supportsSqliteSnapshot', False)
+                           else tuple(value for value in TABLE_SUFFIXES if value not in SQLITE_SUFFIXES))]
         if table_files and self.database.enabled_for(record):
             _, errors = check_tables(self.database, record, table_files)
             if errors:
@@ -991,7 +1002,10 @@ class PiControllerMixin:
         # Stage reference documents only after every synchronous send guard has
         # passed. A rejected mixed attachment turn must not mutate the library.
         if pending_documents and not _database_documents_ready:
-            return self._stage_database_documents(record, text, steering, pending_documents)
+            staged_fields = dict(_database_fields or {})
+            if not staged_fields and use_composer:
+                staged_fields, _ = self._database_send_fields(record, text, attachments)
+            return self._stage_database_documents(record, text, steering, pending_documents, staged_fields)
         if workspace != record.workspace:
             # Keep this draft's attachments and model selection when binding its first project.
             self._project_drafts.pop(record.workspace, None)
@@ -1005,7 +1019,7 @@ class PiControllerMixin:
                 return False
             pending_fields, _ = self._database_send_fields(record, text, attachments) if use_composer else ({'databaseOrdinaryFiles': []}, False)
             record.prompt_after_stop = ((text, steering, pending_fields)
-                                        if pending_fields.get('databaseOrdinaryFiles') or pending_fields.get('databaseIndexedDocuments') or pending_fields.get('databaseDocumentUsages') or pending_fields.get('databaseTargetSource')
+                                        if pending_fields.get('databaseOrdinaryFiles') or pending_fields.get('databaseIndexedDocuments') or pending_fields.get('databaseDocumentUsages') or pending_fields.get('databaseTargetSource') or pending_fields.get('databaseClarification')
                                         else (text, steering))
             return True
         if not record.busy:

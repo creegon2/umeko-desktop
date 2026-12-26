@@ -160,6 +160,35 @@ class DatabaseAttachmentTests(unittest.TestCase):
             self.assertEqual(controller._view.attachments[0].get('databaseUsage'), 'ordinary')
             self.assertEqual(controller._database.document_preflight_calls, [])
 
+    def test_sqlite_is_an_ordinary_attachment_without_snapshot_capability(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / 'legacy.sqlite'
+            path.write_bytes(b'ordinary attachment')
+            controller = self.make_controller(root)
+            controller._database.supportsSqliteSnapshot = False
+            with patch('app.remote_attachments.service') as service:
+                service.return_value.stage = Mock()
+                self.assertTrue(Controller.addAttachments(
+                    controller, json.dumps([QUrl.fromLocalFile(str(path)).toString()])))
+            self.assertEqual(len(controller._view.attachments), 1)
+            self.assertNotIn('databaseUsage', controller._view.attachments[0])
+            self.assertEqual(controller._database.preflight_calls, [])
+
+    def test_sqlite_uses_database_preflight_when_snapshot_capability_is_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            path = root / 'snapshot.sqlite'
+            path.write_bytes(b'snapshot')
+            controller = self.make_controller(root)
+            controller._database.supportsSqliteSnapshot = True
+            with patch('app.remote_attachments.service') as service:
+                service.return_value.stage = Mock()
+                self.assertTrue(Controller.addAttachments(
+                    controller, json.dumps([QUrl.fromLocalFile(str(path)).toString()])))
+            self.assertEqual(controller._database.preflight_calls, [['snapshot.sqlite']])
+            self.assertEqual(controller._view.attachments[0]['databaseUsage'], 'database')
+
     def test_reuse_library_document_preserves_the_marker_without_another_upload(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -363,6 +392,36 @@ class DatabaseAttachmentTests(unittest.TestCase):
             harness._view.attachments = []
             harness._restore_queued(harness._view, [{'text': attachment_prompt('queued', [item]), **pending[2]}])
             self.assertEqual(harness._view.attachments[0]['databaseUsage'], 'ordinary')
+
+    def test_stop_queue_preserves_clarification_payload(self):
+        with tempfile.TemporaryDirectory() as td:
+            harness = _SendHarness(Path(td))
+            harness._view.phase = 'running'
+            harness._view.stop_token = 'stopping'
+            harness._view.database_choice = {'runId': 'run-1', 'choice': '', 'text': '按月份'}
+            self.assertTrue(harness._send('queued'))
+            pending = harness._view.prompt_after_stop
+            self.assertEqual(pending[2]['databaseClarification'], harness._view.database_choice)
+
+    def test_document_staging_preserves_clarification_after_choice_cleanup(self):
+        with tempfile.TemporaryDirectory() as td:
+            host = _SendHarness(Path(td))
+            db, record = host.database, host._view
+            record.attachments = [dict(id='doc', name='guide.pdf', kind='file',
+                                       path=str(Path(td) / 'guide.pdf'), databaseUsage='turn_ref')]
+            record.database_choice = {'runId': 'run-2', 'choice': '', 'text': '按月份'}
+            db._key = Mock(return_value='a' * 16)
+            db._knowledge_workspace = Mock(return_value=(Path(td), 'project'))
+            db._submit = Mock()
+            db.upload_documents_for_turn = Mock(return_value=[('new', 'guide.pdf')])
+            db.refresh_session_sources = Mock()
+            db.daemon = Mock()
+            self.assertTrue(host._send('inspect'))
+            # submitClarification releases this transient field while upload runs.
+            record.database_choice = None
+            db._submit.call_args.args[1]([('new', 'guide.pdf')], None)
+            self.assertEqual(host._command_pi.call_args.kwargs['databaseClarification'],
+                             {'runId': 'run-2', 'choice': '', 'text': '按月份'})
 
 
 if __name__ == '__main__':

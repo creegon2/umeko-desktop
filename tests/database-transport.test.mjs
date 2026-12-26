@@ -71,7 +71,7 @@ test('ask leaves explicit v0.4 multi-source selection untouched', async t => {
   assert.deepEqual(forwarded.params.arguments, { question: 'multi', sources: ['source-a'], selection: null });
 });
 
-test('v0.5 clarification hints inject exact choice and custom text into ask', async t => {
+test('v0.5 clarification hints inject exact choice without undeclared text', async t => {
   const child = fakeChild();
   const transport = new LazyDatabaseMcpTransport({
     databaseVersion: '0.5.0', activate: async () => ({}), createChild: () => child,
@@ -85,8 +85,23 @@ test('v0.5 clarification hints inject exact choice and custom text into ask', as
   assert.match(request_id, /^req_/);
   assert.equal(forwarded.params._meta.progressToken, request_id);
   assert.deepEqual(forwarded.params.arguments, {
-    request_id, question: '继续', run_id: 'run-17', choice: '发货时间', text: '按发货月',
+    request_id, question: '继续', run_id: 'run-17', choice: '发货时间',
   });
+});
+
+test('v0.5 custom clarification text replaces ask question', async t => {
+  const child = fakeChild();
+  const transport = new LazyDatabaseMcpTransport({
+    databaseVersion: '0.5.0', activate: async () => ({}), createChild: () => child,
+    getTurnHints: () => ({ databaseClarification: { runId: 'run-18', choice: '', text: '按发货月' } }),
+  });
+  t.after(() => transport.close());
+  await transport.start();
+  await transport.send(call(12, '继续'));
+  const forwarded = child.sent.find(item => item.method === 'tools/call');
+  assert.equal(forwarded.params.arguments.question, '按发货月');
+  assert.equal(forwarded.params.arguments.text, undefined);
+  assert.equal(forwarded.params.arguments.run_id, 'run-18');
 });
 
 test('MCP progress notifications are forwarded without blocking tool responses', async t => {

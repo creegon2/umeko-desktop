@@ -333,7 +333,12 @@ export class LazyDatabaseMcpTransport {
     if (clarification && typeof clarification === 'object') {
       if (clarification.runId || clarification.run_id) args.run_id = clarification.runId || clarification.run_id;
       if (clarification.choice !== undefined && clarification.choice !== null && clarification.choice !== '') args.choice = clarification.choice;
-      if (clarification.text !== undefined && clarification.text !== null && clarification.text !== '') args.text = clarification.text;
+      // Engine v0.5 declares `question` for a custom clarification reply.
+      // `text` is not part of the ask schema and would be silently dropped.
+      if ((!clarification.choice || clarification.choice === '') &&
+          clarification.text !== undefined && clarification.text !== null && clarification.text !== '') {
+        args.question = clarification.text;
+      }
       if (clarification.requestId || clarification.request_id) args.request_id = clarification.requestId || clarification.request_id;
       if (clarification.delivery) args.delivery = clarification.delivery;
     }
