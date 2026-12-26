@@ -1579,17 +1579,17 @@
       "id": "data-qa-engine",
       "capability": "data-qa",
       "kind": "engines",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "names": [
         "数据库本地数据引擎",
         "Database local data engine"
       ],
       "variants": {
         "windows-x64": {
-          "bytes": 140357745,
-          "sha256": "cf4bfbf7f203bcbc6e20fdc3f04597d35f5660924ec2e4337998fb63dbc7a9f6",
+          "bytes": 140396168,
+          "sha256": "1b39a101355a83b993f44a2bf692cdc5d62cf1e1c13b7d4619ea510ef04c75e7",
           "format": "zip",
-          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.4.0/rubik-0.4.0-windows-x64.zip",
+          "url": "https://github.com/umekolab/umeko-rubiksql/releases/download/v0.5.0/rubik-0.5.0-windows-x64.zip",
           "paths": {
             "engine": "rubik/rubik.exe"
           },
