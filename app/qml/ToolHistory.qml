@@ -247,21 +247,27 @@ Column {
         Accessible.name: root.summary
         Accessible.description: root.actualTools.length ? (root.expanded ? I18n.t("已展开") : I18n.t("已折叠")) : ""
     }
-    Item {
-        objectName: "databaseLiveProgress"
-        visible: root.databaseProgressVisible
+    Loader {
+        id: databaseProgressLoader
+        active: root.databaseProgressVisible
+        visible: active
         width: root.width
-        height: visible ? Theme.control(21) : 0
-        Row {
-            anchors.fill: parent; spacing: 6
-            ActivitySpinner { width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
-            Text {
-                width: Math.max(0, parent.width - Theme.icon(18)); anchors.verticalCenter: parent.verticalCenter
-                text: root.databaseProgressText; textFormat: Text.PlainText; elide: Text.ElideRight
-                color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+        height: active ? Theme.control(21) : 0
+        sourceComponent: Item {
+            objectName: "databaseLiveProgress"
+            width: databaseProgressLoader.width
+            height: Theme.control(21)
+            Row {
+                anchors.fill: parent; spacing: 6
+                ActivitySpinner { width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    width: Math.max(0, parent.width - Theme.icon(18)); anchors.verticalCenter: parent.verticalCenter
+                    text: root.databaseProgressText; textFormat: Text.PlainText; elide: Text.ElideRight
+                    color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                }
             }
+            Accessible.role: Accessible.StaticText; Accessible.name: root.databaseProgressText
         }
-        Accessible.role: Accessible.StaticText; Accessible.name: root.databaseProgressText
     }
     Repeater {
         model: root.expanded || root.flat ? root.actualTools.length : 0

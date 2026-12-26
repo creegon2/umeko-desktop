@@ -24,9 +24,6 @@ class TeamUI(unittest.TestCase):
         self.window.resize(1060, 820)
         b.setLanguage('en')
         b.setTheme('dark')
-        hub = test_team_edition.LiveHub
-        self.addCleanup(hub.doClassCleanups)
-        hub.setUpClass()
         personal = b.database
         self.assertTrue(personal.backend.local)
         self.assertEqual(b.team.mode, 'personal')
@@ -38,6 +35,12 @@ class TeamUI(unittest.TestCase):
         self._wait(lambda: self._find('teamWorkspace'), 'workspace menu')
         self._find('teamWorkspace').clicked.emit()
         self._wait(lambda: self._find('teamLoginDialog').property('visible'), 'login')
+        if not test_team_edition.HUB.is_dir():
+            self.assertEqual([w for w in warnings if 'math-service' not in w], [])
+            return
+        hub = test_team_edition.LiveHub
+        self.addCleanup(hub.doClassCleanups)
+        hub.setUpClass()
         name = secrets.token_hex(6)
         initial = hub.admin.request('POST', '/admin/users', dict(username=name))['initial_password']
         for field, text in [('serverField', hub.url), ('userField', name), ('passField', initial)]:
