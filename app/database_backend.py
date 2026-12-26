@@ -245,7 +245,8 @@ class DatabaseRunStream(threading.Thread):
                 resumed = snapshot.get('resumed_run_id')
                 if self.finished(snapshot) or resumed and resumed != self.rid:
                     return
+                delay = 0.25
             except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
                 if isinstance(exc, PermissionError) or getattr(exc, 'status', None) in (401, 403, 404):
                     return
-            delay = 0.25
+                delay = min(5, delay * 2)
