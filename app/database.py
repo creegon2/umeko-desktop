@@ -5,6 +5,7 @@ metadata.  ``bridge.json`` and the per-session trace sidecars are the cold
 read format, so opening Settings after a restart does not allocate engine
 processes or model memory.
 """
+import ast
 import os
 import hashlib
 from .database_backend import DatabaseBackend, PersonalBackend, DatabaseRunStream, csv_preview
@@ -1558,6 +1559,19 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                 item.update({k: v for k, v in row.items() if v is not None})
             if stamp is not None:
                 item['timestamp'] = stamp
+            if item.get('status') in ('clarify', 'clarification', 'suspended'):
+                clar = item.get('clarification')
+                preview = item.get('answer_preview')
+                if isinstance(clar, dict) and clar.get('question'):
+                    if not preview or str(preview).lstrip().startswith('{'):
+                        item['answer_preview'] = str(clar['question'])
+                elif isinstance(preview, str) and preview.lstrip().startswith('{'):
+                    try:
+                        parsed = ast.literal_eval(preview.strip())
+                    except (ValueError, SyntaxError):
+                        parsed = None
+                    if isinstance(parsed, dict) and parsed.get('question'):
+                        item['answer_preview'] = str(parsed['question'])
         # A transport without a structured result can only identify the call.
         # Ignore those empty provisional entries left by earlier desktop builds.
         result = [r for r in merged.values() if not (str(r.get('run_id', '')).startswith('call_')
@@ -1905,6 +1919,34 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             return self.backend.export_frame(sid, run_id, frame_id)
         self._submit(export_frame, done)
 
+    @staticmethod
+    def _unwrap_result(data):
+        if not isinstance(data, dict):
+            return {}
+        if isinstance(data.get('structuredContent'), dict):
+            inner = data['structuredContent']
+            if not isinstance(inner.get('content'), list) or any(
+                k in inner for k in ('run_id', 'status', 'answer', 'clarification', 'sql', 'error')
+            ):
+                data = inner
+        if isinstance(data.get('content'), list) and not any(
+            k in data for k in ('run_id', 'status', 'answer', 'clarification', 'sql', 'error')
+        ):
+            text = '\n'.join(
+                block.get('text', '') for block in data['content']
+                if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str)
+            ).strip()
+            if text.startswith('{'):
+                try:
+                    parsed = json.loads(text)
+                    if isinstance(parsed, dict):
+                        data = parsed
+                except ValueError:
+                    pass
+        if isinstance(data.get('data'), dict):
+            data = {**data, **data['data']}
+        return data
+
     def _capture(self, record, event):
         key = (record.key, event['id'])
         if event.get('phase') == 'start':
@@ -1921,9 +1963,9 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self._progress(record, record.database_ask)
             return
         args = self._asks.pop(key, {}) or event.get('args') or {}
-        data = event.get('result') or {}
-        if isinstance(data.get('data'), dict):
-            data = {**data, **data['data']}
+        data = self._unwrap_result(event.get('result') or {})
+        has_payload = any(k in data for k in ('run_id', 'status', 'answer', 'answer_preview', 'clarification',
+                                              'sql', 'error', 'citations', 'mode', 'auxiliary_pending'))
         row = {k: data[k] for k in ('source_id', 'scope', 'scope_id', 'sql', 'row_count', 'duration_ms', 'error',
                                     'mode', 'used_sources', 'source_ids', 'sql_frames', 'citations',
                                     'applied_rules', 'rule_proposal', 'description_proposal', 'answer_preview',
@@ -1936,7 +1978,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                    csv_path=data.get('csv_path') or data.get('csv') or (data.get('export') or {}).get('csv_path'),
                    status=data.get('status') or ('failed' if event.get('isError') else
                            'clarification' if data.get('clarification') else 'success'))
-        if row['status'] in ('success', 'ok') and not self.firstQuerySucceeded:
+        if row['status'] in ('success', 'ok', 'done') and has_payload and not self.firstQuerySucceeded:
             self.b.store.data.setdefault('desktop', {})['databaseFirstSuccess'] = True
             self.b.store.save()
             self.changed.emit()
@@ -1944,16 +1986,24 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             previous, cursor = getattr(record, 'database_event_cursor', ('', 0))
             record.database_event_cursor = (row['run_id'], max(cursor if previous == row['run_id'] else 0,
                                                                data['last_seq']))
-        self._clarification(record, row)
-        if data.get('auxiliary_pending') and self.supportsRunEvents:
-            if getattr(record, 'database_ask', None):
+        if has_payload or event.get('isError'):
+            self._clarification(record, row)
+            if data.get('auxiliary_pending') and self.supportsRunEvents:
+                if not getattr(record, 'database_ask', None):
+                    record.database_ask = dict(running=True, run_id=row['run_id'], parent_run_id='',
+                                               request_id=data.get('request_id') or event['id'],
+                                               question=row['question'], stage='updating', stage_message='',
+                                               started_at=event.get('timestamp') or int(time.time() * 1000))
                 self._progress(record, data)
-        else:
-            self._stop_stream(record)
+            else:
+                self._stop_stream(record)
+                record.database_ask = {}
+                self.activeAskChanged.emit()
+        elif record.key not in self._streams:
             record.database_ask = {}
             self.activeAskChanged.emit()
         if (data.get('run_id') or data.get('sql') or data.get('error') or data.get('mode') == 'documents'
-                or data.get('citations') or data.get('answer_preview')):
+                or data.get('citations') or data.get('answer_preview') or data.get('clarification')):
             self._merge(record, [row])
         self._history(record)
         for scope, scope_id in [('session', self._key(record)), ('project', self.scope_id(record.workspace)), ('global', 'global')]:
