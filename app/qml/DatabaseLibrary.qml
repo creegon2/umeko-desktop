@@ -51,10 +51,11 @@ Item {
         const sections = [session, project, globalSection]
         for (let i = 0; i < extraSections.count; ++i) sections.push(extraSections.itemAt(i))
         for (const section of sections) {
+            if (!section) continue
             for (const row of section.rows) {
                 if (row.kind !== "table" || row.item.state !== "ready") continue
                 for (const question of row.item.starters || [])
-                    if (question && !starters.some(q => q.question === question && q.source_id === row.uid))
+                    if (question && !starters.some(q => q.question === question && q.source_id === row.uid && q.scope === section.scope))
                         starters.push({question, scope: section.scope, source_id: row.uid})
             }
         }

@@ -11,6 +11,16 @@ from PySide6.QtCore import QUrl
 from .model_groups import GROUP_MODEL
 
 
+SOURCE_ERRORS = {
+    'source_in_use': '数据源正在被查询，请等待当前查询结束或停止后再删除。',
+    'duplicate_source': '这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。',
+    'corrupt_sqlite': 'SQLite 文件已损坏，请重新导出后再导入。',
+    'empty_sqlite': 'SQLite 数据库中没有可导入的数据表。',
+    'invalid_sqlite': '这不是有效的 SQLite 数据库文件。',
+    'sqlite_snapshot_unavailable': '无法创建 SQLite 快照，请检查文件权限后重试。',
+}
+
+
 class SourceOperations:
     def preflight(self, record, files):
         if self.b.store.data['agent'].get('safeMode'):
@@ -49,6 +59,13 @@ class SourceOperations:
         # Team/remote engines own the source lifecycle.  Do not try to start a
         # dormant local daemon or run a local preflight for a remote scope.
         if not self.backend.local:
+            try:
+                scope_id = self._scope_key(scope, scope_id, create=True)
+            except ValueError as error:
+                self.b.toast.emit(str(error))
+                if completion:
+                    completion(None, error)
+                return
             self._writes += 1
             self._start_begin()
             epoch = self._daemon_epoch
@@ -69,15 +86,7 @@ class SourceOperations:
                 self._start_end(error if not self._online() else None)
                 if error:
                     code = getattr(error, 'code', '')
-                    messages = {
-                        'source_in_use': '数据源正在被查询，请等待当前查询结束或停止后再删除。',
-                        'duplicate_source': '这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。',
-                        'corrupt_sqlite': 'SQLite 文件已损坏，请重新导出后再导入。',
-                        'empty_sqlite': 'SQLite 数据库中没有可导入的数据表。',
-                        'invalid_sqlite': '这不是有效的 SQLite 数据库文件。',
-                        'sqlite_snapshot_unavailable': '无法创建 SQLite 快照，请检查文件权限后重试。',
-                    }
-                    message = messages.get(code, str(error) or '数据库服务请求失败')
+                    message = SOURCE_ERRORS.get(code, str(error) or '数据库服务请求失败')
                     self.b.toast.emit(message)
                     if completion:
                         completion(None, ValueError(message))
@@ -151,15 +160,7 @@ class SourceOperations:
                 self._release_build(grant)
                 self.changed.emit()
                 code = getattr(error, 'code', '')
-                messages = {
-                    'source_in_use': '数据源正在被查询，请等待当前查询结束或停止后再删除。',
-                    'duplicate_source': '这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。',
-                    'corrupt_sqlite': 'SQLite 文件已损坏，请重新导出后再导入。',
-                    'empty_sqlite': 'SQLite 数据库中没有可导入的数据表。',
-                    'invalid_sqlite': '这不是有效的 SQLite 数据库文件。',
-                    'sqlite_snapshot_unavailable': '无法创建 SQLite 快照，请检查文件权限后重试。',
-                }
-                message = messages.get(code, '数据库服务请求失败')
+                message = SOURCE_ERRORS.get(code, '数据库服务请求失败')
                 self.b.toast.emit(message)
                 if completion:
                     completion(None, ValueError(message))

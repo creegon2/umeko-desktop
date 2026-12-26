@@ -9,7 +9,7 @@ ColumnLayout {
     readonly property bool pureDocument: trace.mode === "documents" && !trace.sql
     property int activeFrameIndex: 0
     property bool sqlExpanded: false
-    property string diagnosisSummary: trace.diagnosis_summary || ""
+    property string diagnosisSummary: typeof trace.diagnosis_summary === "string" ? trace.diagnosis_summary : ""
     readonly property var sqlFrames: trace.sql_frames || []
     readonly property var activeFrame: {
         if (root.sqlFrames.length)
@@ -22,8 +22,9 @@ ColumnLayout {
     readonly property string selectedCsv: activeFrame.csv_path || activeFrame.csv ||
         (!trace.main_frame_id || activeFrame.frame_id === trace.main_frame_id ? trace.csv_path || trace.csv || "" : "")
     function pinSavedQuestion() {
-        const scope = trace.scope === "global" ? "global" : "project"
-        manager.saveQuestion(scope, scope === "global" ? "global" : manager.workspaceScopeId, {
+        const scope = trace.scope === "global" || !manager.workspaceScopeId ? "global" : "project"
+        const projectId = manager.workspaceScopeId || "global"
+        manager.saveQuestion(scope, scope === "global" ? "global" : projectId, {
             question: trace.question, source_id: activeFrame.source_id || trace.source_id || "",
             source_scope: trace.scope || "session", run_id: trace.run_id
         })
@@ -33,9 +34,12 @@ ColumnLayout {
         const sql = activeFrame.sql || trace.sql || ""
         const tables = (activeFrame.referenced_tables || trace.referenced_tables || []).slice()
         if (!tables.length) {
-            const pattern = /\b(?:from|join)\s+["`\[]?([\w.\u3400-\u9fff]+)/gi
+            const pattern = /\b(?:from|join)\s+(?:(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\w$]*)\s*\.\s*)?(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][\w$]*))/gi
             let match
-            while ((match = pattern.exec(sql))) if (!tables.includes(match[1])) tables.push(match[1])
+            while ((match = pattern.exec(sql))) {
+                const table = match[1] || match[2] || match[3] || match[4]
+                if (table && !tables.includes(table)) tables.push(table)
+            }
         }
         exampleRequested({question: trace.question || "", sql, referenced_tables: tables,
             logical_source_id: activeFrame.source_id || trace.source_id || "",
@@ -97,7 +101,7 @@ ColumnLayout {
     }
     onTraceChanged: {
         selectMainFrame()
-        diagnosisSummary = trace.diagnosis_summary || ""
+        diagnosisSummary = typeof trace.diagnosis_summary === "string" ? trace.diagnosis_summary : ""
         loadDiagnosis()
     }
     Component.onCompleted: { selectMainFrame(); loadDiagnosis() }

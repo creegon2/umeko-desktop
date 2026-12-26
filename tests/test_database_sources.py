@@ -39,7 +39,8 @@ class DatabaseSourceTests(unittest.TestCase):
         self.assertEqual(self.request.call_args.kwargs['headers'], {})
 
     def test_remote_source_mutation_uses_backend_without_waking_daemon(self):
-        remote = NS(local=False, extra_scopes=[],
+        remote = NS(local=False, extra_scopes=[dict(scope='team', scope_id='team')],
+                    scope_writable=Mock(return_value=True),
                     mutate=Mock(return_value={'source_id': 'team-source'}),
                     list_sources=Mock(return_value=[]))
         self.manager.backend = remote
@@ -47,6 +48,21 @@ class DatabaseSourceTests(unittest.TestCase):
         remote.mutate.assert_called_once_with('add', 'team', 'team', self.uri)
         self.manager.daemon.ensure.assert_not_called()
         self.request.assert_not_called()
+
+    def test_team_rule_update_and_readonly_source(self):
+        remote = NS(local=False, extra_scopes=[dict(scope='team', scope_id='team')],
+                    scope_writable=Mock(return_value=True), save_knowledge=Mock(return_value={}),
+                    mutate=Mock(), capabilities=Mock(return_value=[]))
+        self.manager.backend = remote
+        self.manager._last_error = 'offline'
+        self.manager.write_material('team', 'team', 'rule', 'id', {'content': 'active'})
+        remote.save_knowledge.assert_called_once_with('team', 'team', 'rules',
+                                                     dict(id='id', content='active', logical_source_id=None))
+        self.assertFalse(self.manager._last_error)
+        remote.scope_writable.return_value = False
+        self.manager.mutate('delete', 'team', 'team', 'id')
+        remote.mutate.assert_not_called()
+        self.manager.daemon.ensure.assert_not_called()
 
     def test_rebuild_holds_lease_until_terminal_state(self):
         self.b._view.model, self.b._view.provider = 'm', 'p'

@@ -16,6 +16,7 @@ class DatabaseBackend(Protocol):
     def scope_writable(self, scope: str) -> bool: ...
     def capabilities(self) -> list[str]: ...
     def list_sources(self, scope, key) -> list[dict]: ...
+    def mutate(self, action, scope, key, value) -> dict: ...  # remote backends
     def active_run(self, sid, request_id) -> dict: ...
     def get_run(self, sid, rid) -> dict: ...
     def subscribe_events(self, sid, rid, after) -> Iterator[dict]: ...
@@ -99,6 +100,12 @@ class PersonalBackend:
             headers['Last-Event-ID'] = str(after)
         try:
             client.request('GET', run_path(sid, rid) + f'/events?after={after}', headers=headers)
+            # HTTP/1.0 detaches the socket from HTTPConnection once headers arrive.
+            # Keep it reachable while the response file is blocked in readline().
+            if stream is not None:
+                stream._set_connection(client)
+                if stream.stopped.is_set():
+                    return
             response = client.getresponse()
             if response.status != 200:
                 if response.status in (401, 403):
@@ -173,12 +180,12 @@ class DatabaseRunStream(threading.Thread):
         self.backend, self.sid, self.rid = backend, sid, rid
         self.publish, self.after = publish, after
         self.stopped = threading.Event()
-        self._connection = None
+        self._connection = self._socket = None
         self._connection_lock = threading.Lock()
 
     @staticmethod
-    def _close_connection(connection):
-        sock = getattr(connection, 'sock', None)
+    def _close_connection(connection, sock=None):
+        sock = sock or getattr(connection, 'sock', None)
         if sock is not None:
             try:
                 import socket
@@ -192,20 +199,21 @@ class DatabaseRunStream(threading.Thread):
             stopped = self.stopped.is_set()
             if not stopped:
                 self._connection = connection
+                self._socket = connection.sock
         if stopped:
             self._close_connection(connection)
 
     def _clear_connection(self, connection):
         with self._connection_lock:
             if self._connection is connection:
-                self._connection = None
+                self._connection = self._socket = None
 
     def stop(self):
         self.stopped.set()
         with self._connection_lock:
-            connection = self._connection
+            connection, sock = self._connection, self._socket
         if connection is not None:
-            self._close_connection(connection)
+            self._close_connection(connection, sock)
 
     @staticmethod
     def finished(snapshot):
@@ -213,9 +221,6 @@ class DatabaseRunStream(threading.Thread):
                 snapshot.get('status') == 'done' and not snapshot.get('auxiliary_pending'))
 
     def run(self):
-        self._run_loop()
-
-    def _run_loop(self):
         delay = 0.25
         while not self.stopped.is_set():
             try:
@@ -251,7 +256,7 @@ class DatabaseRunStream(threading.Thread):
                 return
             try:
                 snapshot = self.backend.get_run(self.sid, self.rid)
-                self.after = max(self.after, snapshot['last_seq'])
+                self.after = max(self.after, snapshot.get('last_seq') or 0)
                 self.publish(dict(type='snapshot', run_id=self.rid, seq=self.after, payload=snapshot))
                 resumed = snapshot.get('resumed_run_id')
                 if self.finished(snapshot) or resumed and resumed != self.rid:

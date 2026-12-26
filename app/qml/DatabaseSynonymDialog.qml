@@ -14,6 +14,13 @@ PidPopup {
     property string scopeId: "global"
     property var item: ({})
     property var sources: []
+    palette.base: Theme.bg
+    palette.text: Theme.ink
+    palette.button: Theme.surface
+    palette.buttonText: Theme.ink
+    palette.placeholderText: Theme.muted
+    palette.highlight: Theme.accent
+    palette.highlightedText: Theme.bg
 
     function openFor(value, targetScope, targetId) {
         item = value || ({})
@@ -23,16 +30,21 @@ PidPopup {
         synonymField.text = item.synonym || ""
         canonicalField.text = item.canonical || item.column_name || ""
         sourceField.currentIndex = 1 + sources.findIndex(s => s.source_id === item.logical_source_id)
-        tableField.text = item.table_name || ""
+        if (!item.id && !item.logical_source_id && sources.length === 1) sourceField.currentIndex = 1
+        const selectedSource = sources[sourceField.currentIndex - 1]
+        tableField.text = item.table_name || selectedSource?.table_name || selectedSource?.table || selectedSource?.name || ""
         columnField.text = item.column_name || ""
         enabledField.checked = item.enabled !== false
         open()
     }
     function save() {
+        if (!tableField.text.trim()) return
         const source = sources[sourceField.currentIndex - 1]
-        const payload = {id: item.id || null, logical_source_id: source?.source_id || null,
+        const payload = {id: item.id || null,
+                         logical_source_id: source?.source_id || null,
                          table_name: tableField.text.trim(), column_name: columnField.text.trim(),
                          synonym: synonymField.text.trim(), canonical: canonicalField.text.trim(), enabled: enabledField.checked}
+        if (item.id) payload.revision = item.revision
         if (typeof manager.saveSynonym === "function") manager.saveSynonym(scope, scopeId, payload)
         else if (typeof manager.saveKnowledge === "function") manager.saveKnowledge(scope, scopeId, "synonym", payload)
         close()
@@ -46,17 +58,22 @@ PidPopup {
         TextField { id: synonymField; objectName: "databaseSynonymText"; Layout.fillWidth: true; placeholderText: I18n.t("例如：销售额") }
         Text { text: I18n.t("标准名称"); color: Theme.muted }
         TextField { id: canonicalField; objectName: "databaseSynonymCanonical"; Layout.fillWidth: true; placeholderText: I18n.t("例如：amount") }
-        Text { text: I18n.t("数据表（可选）"); color: Theme.muted }
+        Text { text: I18n.t("适用数据表"); color: Theme.muted }
         TextField { id: tableField; objectName: "databaseSynonymTable"; Layout.fillWidth: true; placeholderText: I18n.t("例如：orders") }
         Text { text: I18n.t("字段（可选）"); color: Theme.muted }
         TextField { id: columnField; objectName: "databaseSynonymColumn"; Layout.fillWidth: true; placeholderText: I18n.t("例如：total") }
-        Picker { id: sourceField; objectName: "databaseSynonymSource"; Layout.fillWidth: true; plainText: true; model: [I18n.t("所有可见数据表")].concat(root.sources.map(s => s.name || s.display_name || s.source_id)) }
+        Picker { id: sourceField
+            onActivated: {
+                const source = root.sources[currentIndex - 1]
+                if (source) tableField.text = source.table_name || source.table || source.name || ""
+            }
+            objectName: "databaseSynonymSource"; Layout.fillWidth: true; plainText: true; model: [I18n.t("所有可见数据表")].concat(root.sources.map(s => s.name || s.display_name || s.source_id)) }
         CheckBox { id: enabledField; text: I18n.t("启用这条同义词"); palette.windowText: Theme.ink }
         RowLayout {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
             ActionButton { text: I18n.t("取消"); onClicked: root.close() }
-            ActionButton { objectName: "databaseSynonymSave"; primary: true; text: I18n.t("保存同义词"); enabled: !!synonymField.text.trim() && !!canonicalField.text.trim() && !root.manager?.engineVersionMismatch; onClicked: root.save() }
+            ActionButton { objectName: "databaseSynonymSave"; primary: true; text: I18n.t("保存同义词"); enabled: !!synonymField.text.trim() && !!canonicalField.text.trim() && !!tableField.text.trim() && !root.manager?.engineVersionMismatch; onClicked: root.save() }
         }
     }
 }

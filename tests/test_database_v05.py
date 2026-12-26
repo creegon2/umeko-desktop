@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from app.controller_runtime import PiControllerMixin
-from app.database import DatabaseManager
+from app.database import DatabaseManager, DatabaseRequestError, diagnosis_text
 from app.database_backend import DatabaseRunStream, csv_preview
 from tests import test_database, test_database_knowledge
 
@@ -116,13 +116,15 @@ class ExperienceTests(unittest.TestCase):
         with unittest.mock.patch.object(DatabaseRunStream, 'start'):
             for call in ('first', 'resumed'):
                 self.db.handle_event(self.record, dict(type='database_trace', phase='start', id=call,
-                                                       args=dict(question='Total?', run_id='r')))
+                                                       args=dict(question='Total?', run_id='r' if call == 'resumed' else '')))
+                self.db._progress(self.record, dict(run_id='r' if call == 'first' else 'child'))
                 stream = self.db._streams[self.record.key]
                 if call == 'first':
                     self.db._run_event(self.record, stream, dict(type='clarification.required', seq=9,
                         payload=dict(clarification=dict(question='Which?'))))
                 else:
-                    self.assertEqual(stream.after, 9)
+                    self.assertEqual(stream.rid, 'child')
+                    self.assertEqual(stream.after, 0)
 
     def test_live_knowledge_paths_and_explicit_review(self):
         example = dict(question='How many?', sql='select count(*) from sales', referenced_tables=['sales'])
@@ -133,13 +135,114 @@ class ExperienceTests(unittest.TestCase):
         backend = self.db.backend
         backend.save_knowledge('global', 'global', 'examples', body)
         request.assert_called_with('POST', '/admin/scopes/global/examples', body)
-        update = dict(body, id='item')
+        update = dict(body, id='item', revision=1)
         backend.save_knowledge('global', 'global', 'examples', update)
         request.assert_called_with('PUT', '/admin/scopes/global/examples/item', update)
         backend.delete_knowledge('session', 's', 'synonyms', 'item')
         request.assert_called_with('DELETE', '/admin/sessions/s/synonyms/item')
+        backend.delete_knowledge('session', 's', 'synonyms', 'item', revision=3)
+        request.assert_called_with('DELETE', '/admin/sessions/s/synonyms/item?revision=3')
+
+    def test_dormant_preview_diagnosis_cancel_and_export(self):
+        with self.assertRaisesRegex(RuntimeError, '数据库服务未运行'):
+            self.db.daemon.request('GET', '/health')
+        self.db._submit = lambda work, done: done(work(), None)
+        csv = self.root / 'result.csv'
+        csv.write_text('amount\n42\n', encoding='utf8')
+        self.db._merge(self.record, [dict(run_id='r', status='done', main_frame_id='f', csv_path=str(csv))])
+        self.db.backend.get_frame = Mock(side_effect=OSError('offline'))
+        self.db.backend.diagnosis = Mock()
+        self.db.backend.cancel_run = Mock()
+        self.db.daemon.ensure = Mock()
+        previews = []
+        self.db.framePreviewReady.connect(lambda rid, fid, result: previews.append(result))
+        self.db.loadFramePreview('r', 'f')
+        self.assertEqual(previews[0]['rows'], [['42']])
+        self.db.backend.get_frame.assert_not_called()
+        self.db._clarification(self.record, dict(status='suspended', run_id='r', clarification={'question': 'q'}))
+        self.db.loadDiagnosis('r')
+        self.db.cancelClarification('r')
+        self.db.backend.cancel_run.assert_not_called()
+        self.db.backend.diagnosis.assert_not_called()
+        self.assertTrue(self.db.pendingClarification)
+        self.db.daemon.ensure.assert_not_called()
+        self.db._engine_paths = Mock(return_value=('engine', 'weights'))
+        self.db.backend.export_frame = Mock(return_value={})
+        self.db.exportFrame('r', 'f')
+        self.db.daemon.ensure.assert_called_once_with('engine', 'weights')
+        self.db.backend.export_frame.assert_called_once_with(self.db.sessionId, 'r', 'f')
+        self.db._online = Mock(return_value=True)
+        self.db.loadFramePreview('r', 'f')
+        self.assertEqual(previews[-1]['rows'], [['42']])
+        self.db.backend.get_frame.assert_called_once()
+
+    def test_resume_discovers_child_with_capped_backoff_and_retires(self):
+        self.db._submit = lambda work, done: done(work(), None)
+        self.db.backend.active_run = Mock(side_effect=[{}, dict(run_id='parent'), {}, dict(run_id='child')])
+        with unittest.mock.patch('app.database.QTimer.singleShot') as timer, \
+                unittest.mock.patch.object(DatabaseRunStream, 'start') as start:
+            self.db._capture(self.record, dict(phase='start', id='call',
+                             args=dict(run_id='parent', request_id='req')))
+            start.assert_not_called()
+            for delay in (500, 1000, 2000, 2000):
+                wait, _, callback = timer.call_args.args
+                self.assertEqual(wait, delay)
+                callback()
+            self.assertEqual(self.db.activeAsk['run_id'], 'child')
+            self.assertEqual(self.db._streams[self.record.key].rid, 'child')
+            start.assert_called_once()
+            self.db._capture(self.record, dict(phase='start', id='next', args={}))
+            self.db.end_run(self.record)
+            timer.call_args.args[-1]()
+            self.assertEqual(self.db.backend.active_run.call_count, 4)
+
+    def test_retire_stops_session_stream_and_discovery(self):
+        from app.pi_sessions import PiSessionPool
+        with unittest.mock.patch.object(DatabaseRunStream, 'start'):
+            self.db._capture(self.record, dict(phase='start', id='ask', args={}))
+            self.db._progress(self.record, dict(run_id='run'))
+            stream = self.db._streams[self.record.key]
+            PiSessionPool().retire(self.record)
+            self.assertTrue(stream.stopped.is_set())
+            self.assertNotIn(self.record.key, self.db._streams)
+            self.assertFalse(self.record.database_ask)
+
+    def test_terminal_without_revision_keeps_answer(self):
+        for status in ('failed', 'cancelled'):
+            original = dict(run_id='r', revision=2, answer='delivered', main_frame_id='f')
+            row, = self.db._reconcile([original], [dict(run_id='r', status=status, error='reason')])
+            self.assertEqual(row, dict(original, status=status, error='reason', auxiliary_pending=False))
+
+    def test_cold_bridge_cache_invalidates_on_change(self):
+        path = self.db.daemon.home / 'bridge.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{}')
+        with unittest.mock.patch.object(self.db, '_read', wraps=self.db._read) as read:
+            self.db._cold('session', 's')
+            self.db._cold('global', 'global')
+            read.assert_called_once()
+            stamp = path.stat().st_mtime_ns + 1000000000
+            path.write_text(json.dumps(dict(sources=[dict(name='new')])))
+            import os
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(self.db._cold('global', 'global')[0]['name'], 'new')
+
+    def test_diagnosis_and_engine_errors(self):
+        payload = dict(status='done', total_seconds=3.5, breakdown=dict(execution=2),
+                       sql='SELECT 1', final_result_empty=True, database_connection_failure=True,
+                       fallback_succeeded=True)
+        for english, phrase in [(False, '备用查询成功'), (True, 'fallback query succeeded')]:
+            summary = diagnosis_text(payload, english)
+            self.assertIn(phrase, summary)
+            self.assertIn('3.5', summary)
+            self.assertIn('SELECT 1', summary)
+            self.assertNotIn('{', summary)
+        for code in ('knowledge_conflict', 'corrupt_sqlite', 'invalid_sqlite', 'empty_sqlite',
+                     'sqlite_snapshot_unavailable'):
+            self.assertRegex(str(DatabaseRequestError(400, dict(error=code))), '[一-龥]')
 
     def test_cancel_cleanup(self):
+        self.db._online = Mock(return_value=True)
         self.record.database_turn_daemon = self.db.daemon
         self.db._clarification(self.record, dict(status='suspended', run_id='r', clarification={'question': 'q'}))
         self.db.backend.cancel_run = Mock()

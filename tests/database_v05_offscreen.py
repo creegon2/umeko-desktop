@@ -103,6 +103,7 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
                    "clarification card")
         QTest.qWait(350)
         card = self._find("databaseClarificationCard")
+        self.assertLessEqual(card.height(), 260)
         self.assertIn("按哪一个日期统计？", self._all_text(card))
         self.assertIn("下单时间", self._all_text(card))
         self.assertIn("参考数据", self._all_text(card))
@@ -120,6 +121,7 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
         self.assertFalse(warnings, warnings)
 
         manager.end_run(record)
+        self.enterContext(patch.object(manager, "_online", return_value=True))
         self.enterContext(patch.object(manager.backend, "get_frame", return_value={
             "columns": ["地区", "销售额"], "rows": [["华东", "1280000.50"]],
             "preview_row_count": 1, "total_available_rows": 1000, "row_count": 2000, "truncated": True}))
@@ -129,7 +131,7 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
             "main_frame_id": "f02", "revision": 2, "row_count": 2, "duration_ms": 123,
             "sql_frames": [
                 {"frame_id": "f01", "source_name": "订单明细", "sql": "SELECT region FROM orders", "row_count": 4},
-                {"frame_id": "f02", "source_name": "地区汇总", "sql": "SELECT region, SUM(amount) FROM orders", "row_count": 2},
+                {"frame_id": "f02", "source_name": "地区汇总", "sql": 'SELECT region, SUM(amount) FROM "main"."orders" JOIN "Superstore Orders" ON 1', "row_count": 2},
             ],
             "number_check": {"status": "verified", "checked_count": 2, "mismatch_count": 0},
             "diagnosis_summary": "有一条记录缺少地区字段。", "followups": ["按月拆分"],
@@ -166,7 +168,7 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
             self.assertEqual(record.staged_starter, ("按月拆分", "", "global"))
         self._find("databaseTraceSaveExample").clicked.emit()
         QTest.qWait(400)
-        self.assertEqual(self._find("databaseExampleTables").property("text"), "orders")
+        self.assertEqual(self._find("databaseExampleTables").property("text"), "orders, Superstore Orders")
         self.assertEqual(self._find("databaseExampleSql").property("text"), trace["sql_frames"][1]["sql"])
         QTest.keyClick(self.window, Qt.Key_Escape)
         backend.setLanguage("en")
@@ -215,6 +217,10 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
         QTest.qWait(420)
         self._find("databaseSynonymText").setProperty("text", "营收")
         self._find("databaseSynonymCanonical").setProperty("text", "amount")
+        table_field = self._find("databaseSynonymTable")
+        table_field.setProperty("text", " ")
+        self.assertFalse(self._find("databaseSynonymSave").isEnabled())
+        table_field.setProperty("text", "orders")
         with patch.object(manager, "saveSynonym") as save_synonym:
             self._click(self._find("databaseSynonymSave"))
             self.assertTrue(save_synonym.called)
@@ -229,6 +235,8 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
         QTest.qWait(420)
         self._find("databaseExampleQuestion").setProperty("text", "本月销售额？")
         self._find("databaseExampleSql").setProperty("text", "SELECT SUM(amount) FROM orders")
+        self._find("databaseExampleTables").setProperty("text", " , ")
+        self.assertFalse(self._find("databaseExampleSave").isEnabled())
         self._find("databaseExampleTables").setProperty("text", "orders")
         with patch.object(manager, "saveExample") as save_example:
             self._click(self._find("databaseExampleSave"))
@@ -236,6 +244,10 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
             payload = save_example.call_args.args[2]
             self.assertTrue(payload["verified_by_user"])
             self.assertEqual(payload["referenced_tables"], ["orders"])
+            manager.exampleSaveFinished.emit(save_example.call_args.args[3], False)
+            self.assertTrue(self._find("databaseExampleSave").isEnabled())
+            self._click(self._find("databaseExampleSave"))
+            manager.exampleSaveFinished.emit(save_example.call_args.args[3], True)
 
         # The table menu opens the existing field dialog, whose first choice is
         # the backend-supported table-level description (column_name == "").

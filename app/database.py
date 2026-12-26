@@ -8,7 +8,7 @@ processes or model memory.
 import os
 import hashlib
 from .database_backend import DatabaseBackend, PersonalBackend, DatabaseRunStream, csv_preview
-from .database_sources import SourceOperations
+from .database_sources import SOURCE_ERRORS, SourceOperations
 from .database_knowledge import KnowledgeOperations
 import json
 import secrets
@@ -68,6 +68,65 @@ def check_tables(database, record, tables):
     return (rejected, errors) if rejected else (tables, [batch_error])
 
 
+def diagnosis_text(summary, english=False):
+    if isinstance(summary, str):
+        return summary
+    if not isinstance(summary, dict):
+        return ''
+
+    def label(zh, en):
+        return en if english else zh
+
+    def seconds(value):
+        return f'{round(value, 3):g}' + label(' 秒', 's')
+
+    lines = []
+    status = summary.get('status')
+    if isinstance(status, str) and status:
+        names = {
+            'running': label('运行中', 'Running'), 'failed': label('失败', 'Failed'),
+            'cancelled': label('已取消', 'Cancelled'), 'suspended': label('等待确认', 'Awaiting confirmation'),
+            'resumed': label('已继续', 'Resumed'),
+        }
+        if status in ('ok', 'success', 'done', 'completed'):
+            status = label('成功', 'Succeeded')
+        lines.append(label('状态', 'Status') + ' · ' + names.get(status, status))
+    total = summary.get('total_seconds')
+    if isinstance(total, (int, float)):
+        lines.append(label('总耗时', 'Total time') + ' · ' + seconds(total))
+    breakdown = summary.get('breakdown')
+    if isinstance(breakdown, dict):
+        stages = {
+            'sql': 'SQL', 'execution': label('执行查询', 'Query execution'),
+            'retrieval': label('检索', 'Retrieval'), 'generation': label('生成回答', 'Answer generation'),
+            'planning': label('规划查询', 'Planning'), 'other': label('其他', 'Other'),
+            'model': label('模型处理', 'Model'), 'database': label('数据库', 'Database'),
+            'waiting': label('等待', 'Waiting'),
+        }
+        for stage, duration in list(breakdown.items())[:6]:
+            if isinstance(duration, dict):
+                duration = duration.get('seconds')
+            if isinstance(duration, (int, float)):
+                name = stage.removesuffix('_seconds')
+                lines.append(stages.get(name, name.replace('_', ' ')) + ' · ' + seconds(duration))
+    sql = summary.get('sql')
+    if isinstance(sql, str) and sql.strip():
+        lines.append('SQL · ' + ' '.join(sql.split())[:240])
+    elif isinstance(sql, list):
+        lines.append(label('查询次数', 'Queries') + ' · ' + str(len(sql)))
+    elif isinstance(sql, dict):
+        for key, title in [('count', label('查询次数', 'Queries')), ('failed', label('失败次数', 'Failures'))]:
+            if type(sql.get(key)) is int:
+                lines.append(title + ' · ' + str(sql[key]))
+    if summary.get('final_result_empty'):
+        lines.append(label('查询结果为空。', 'The query returned no rows.'))
+    if summary.get('database_connection_failure'):
+        lines.append(label('数据库连接失败。', 'Database connection failed.'))
+    if summary.get('fallback_succeeded'):
+        lines.append(label('备用查询成功。', 'The fallback query succeeded.'))
+    return '\n'.join(lines)
+
+
 class DatabaseRequestError(RuntimeError):
     """HTTP failure preserving the engine's structured error payload."""
     def __init__(self, status, payload):
@@ -78,6 +137,8 @@ class DatabaseRequestError(RuntimeError):
         self.code = next((v for v in (self.payload.get('error_code'), detail.get('code'), error)
                           if isinstance(v, str) and v), '')
         messages = {
+            'knowledge_conflict': '该条知识刚刚已被更新，请刷新后重试。',
+            **SOURCE_ERRORS,
             'pdf_no_extractable_text': '该 PDF 未包含可提取的文字（可能是扫描图片），请先 OCR 处理后再导入。',
             'encrypted_document': '该文档已加密或受密码保护，请先取消密码后再导入。',
             'empty_document': '该文档是空的，没有可索引的文字内容。',
@@ -227,6 +288,7 @@ class SharedDataDaemon:
     def __init__(self, home):
         self.home = home
         self.worker = ThreadPoolExecutor(1, thread_name_prefix='data-daemon')
+        self._endpoint_lock = threading.Lock()
         self.active_tokens = {}
         self.proc = self.job = self.port = self.admin = None
         self.config = None
@@ -297,10 +359,17 @@ class SharedDataDaemon:
                 result.append(dict(id=key, kind=kind))
         return result
 
+    def endpoint(self):
+        with self._endpoint_lock:
+            if self.port is None or self.admin is None:
+                raise RuntimeError('数据库服务未运行')
+            return self.port, self.admin
+
     def request(self, method, path, body=None, timeout=5, headers=None):
-        client = HTTPConnection('127.0.0.1', self.port, timeout=timeout)
+        port, admin = self.endpoint()
+        client = HTTPConnection('127.0.0.1', port, timeout=timeout)
         try:
-            request_headers = {'Authorization': 'Bearer ' + self.admin,
+            request_headers = {'Authorization': 'Bearer ' + admin,
                                'Content-Type': 'application/json'}
             if headers:
                 request_headers.update({str(key): str(value) for key, value in headers.items()})
@@ -340,7 +409,8 @@ class SharedDataDaemon:
                 raise RuntimeError('数据库服务未能完全退出')
         finally:
             close_handle(self.job)
-            self.proc = self.job = self.port = self.admin = None
+            with self._endpoint_lock:
+                self.proc = self.job = self.port = self.admin = None
 
     def retire(self):
         self.stale |= self.ephemeral
@@ -388,16 +458,17 @@ class SharedDataDaemon:
                    RUBIK_KNOWLEDGE_CACHE_CAPACITY='4', RUBIK_STRICT_SOURCE_CHAT_MODEL='1',
                    RUBIK_ADMIN_ONLY='1',
                    RUBIK_DISABLE_ASSIST_BACKFILL='1')
-        self.admin = secrets.token_urlsafe(32)
+        admin = secrets.token_urlsafe(32)
         self.job = create_kill_on_close_job()
         try:
-            self.proc = DaemonProcess(self.job, Path(engine), self.home, env, self.admin)
+            self.proc = DaemonProcess(self.job, Path(engine), self.home, env, admin)
             deadline = time.monotonic() + 45
             while self.live() and not self.closed.is_set() and time.monotonic() < deadline:
                 try:
                     info = json.loads((self.home / 'service.json').read_text('utf8'))
                     if info.get('pid') == self.proc.pid and info.get('shared') and 30000 <= info['port'] < 40000:
-                        self.port = info['port']
+                        with self._endpoint_lock:
+                            self.port, self.admin = info['port'], admin
                         self.health_info = self.request('GET', '/health', timeout=2)
                         if self.on_health:
                             self.on_health()
@@ -529,6 +600,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self.daemon = SharedDataDaemon(self.private_root / 'shared')
         self.backend = database_backend or PersonalBackend(self.daemon, lambda: self._disk)
         self._streams = {}
+        self._cold_cache = (None, {})
         self._elapsed = QTimer(self)
         self._elapsed.setInterval(1000)
         self._elapsed.timeout.connect(self._tick_ask)
@@ -570,7 +642,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self._start_operations = max(0, self._start_operations - 1)
         if error:
             self._last_error = str(error)
-        elif self.daemon.live():
+        elif self._online():
             self._last_error = ''
         self.changed.emit()
 
@@ -822,6 +894,12 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
     def sessionEnabled(self):
         return self.enabled_for(self._current())
 
+    @Property(bool, notify=changed)
+    def sessionExplicitlyEnabled(self):
+        record = self._current()
+        return record is not None and bool(getattr(record, 'database_explicitly_enabled', False) or
+                    self._meta(record).get('databaseExplicitlyEnabled', False))
+
     def _send(self, record, kind, **fields):
         if getattr(record, 'process', None):
             self.b._write_pi(dict(type=kind, **fields), record)
@@ -833,7 +911,9 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             return
         previous = self.enabled_for(record)
         record.database_enabled = enabled
+        record.database_explicitly_enabled = enabled
         if record.id:
+            self.b.store.data['sessionMeta'].setdefault(record.id, {})['databaseExplicitlyEnabled'] = enabled
             self.b.store.data['sessionMeta'].setdefault(record.id, {})['databaseEnabled'] = enabled
             self.b.store.save()
         if not self.enabled_for(record):
@@ -865,7 +945,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             return 'starting'
         if self.building:
             return 'learning'
-        if self.daemon.live():
+        if self._online():
             return 'running'
         if self._last_error:
             return 'error'
@@ -1063,7 +1143,16 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         return {}
 
     def _cold(self, scope, key):
-        doc = self._read(self.daemon.home / 'bridge.json', {})
+        path = self.daemon.home / 'bridge.json'
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            self._cold_cache = (None, {})
+            return []
+        cached, doc = self._cold_cache
+        if cached != stamp:
+            doc = self._read(path, {})
+            self._cold_cache = (stamp, doc)
         if not isinstance(doc, dict):
             return []
         bucket = doc.get('sessions' if scope == 'session' else 'scopes', {})
@@ -1151,7 +1240,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                 self._release_build(grant)
         active = {(scope, key) for scope, key, _ in self._build_grants.values()}
         active.update(pair for pair, rows in self._rows.items() if self._building(rows))
-        if not self.daemon.live():
+        if not self._online():
             self.close_builds()
             active.clear()
         if not active:
@@ -1407,6 +1496,13 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                                               row.get('question'), row.get('status'), str(row.get('error')))
             item = merged.setdefault(identity, {})
             revision = row.get('revision')
+            if ('revision' in item and row.get('status') in ('failed', 'cancelled')
+                    and (revision is None or revision >= item['revision'])):
+                for field in ('status', 'error', 'revision'):
+                    if row.get(field) is not None:
+                        item[field] = row[field]
+                item['auxiliary_pending'] = False
+                continue
             if revision is not None and ('revision' not in item or revision > item['revision'] or
                                          revision == item['revision'] and item.get('status') == 'running'
                                          and row.get('status') != 'running'):
@@ -1548,19 +1644,22 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         elif not text.strip() or not pending.get('allow_custom'):
             return False
         record = self._current()
-        record.database_choice = dict(runId=run_id, choice=choice, text=text)
+        reply = dict(runId=run_id, choice=choice, text=text)
+        record.database_choice = reply
         try:
             sent = self.b.send(choice or text)
-            if sent:
-                self.end_run(record)
-            else:
-                record.database_clarification = run_id
-            return sent
         finally:
-            record.database_choice = None
+            # Deferred sends own a copy. Never leak this choice into a later turn.
+            if record.database_choice is reply:
+                record.database_choice = None
+        if sent and not getattr(record, '_database_upload_lock', False):
+            self.end_run(record)
+        return sent
 
     @Slot(str)
     def cancelClarification(self, run_id):
+        if not self._online():
+            return
         if not run_id or self.pendingClarification.get('run_id') != run_id:
             return
         record, sid = self._current(), self.sessionId
@@ -1573,7 +1672,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
     def _stop_stream(self, record):
         stream = self._streams.pop(record.key, None)
         if stream:
-            stream.stopped.set()
+            stream.stop()
 
     def end_run(self, record):
         self._stop_stream(record)
@@ -1588,6 +1687,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         if not active:
             return
         for name in ('request_id', 'run_id', 'stage', 'stage_message'):
+            if name == 'run_id' and data.get(name) == active.get('parent_run_id'):
+                continue
             if data.get(name):
                 active[name] = data[name]
         if data.get('stage') and not data.get('stage_message'):
@@ -1598,13 +1699,19 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         rid = active['run_id']
         if not rid and data.get('request_id') and self.supportsRunEvents and 'run_snapshot_v1' in self.capabilities:
             sid, request = self._key(record), active['request_id']
-            def discover():
+            def discover(delay=500):
                 if (self._closed or getattr(record, 'database_ask', None) is not active
                         or active['run_id'] or active['request_id'] != request):
                     return
                 def found(snapshot, error):
-                    if snapshot and getattr(record, 'database_ask', None) is active and not active['run_id']:
+                    if (self._closed or getattr(record, 'database_ask', None) is not active
+                            or active['run_id'] or active['request_id'] != request):
+                        return
+                    if snapshot and snapshot.get('run_id') and snapshot['run_id'] != active.get('parent_run_id'):
                         self._progress(record, snapshot)
+                    else:
+                        wait = min(delay * 2, 2000)
+                        QTimer.singleShot(wait, self, lambda: discover(wait))
                 self._submit(lambda: self.backend.active_run(sid, request), found)
             if sid and getattr(record, 'database_discovery', None) != request:
                 record.database_discovery = request
@@ -1671,8 +1778,14 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         remote = self.supportsFramePreview and frame_id
         path = self._trace_path(record)
         def read():
-            if remote:
-                return self.backend.get_frame(sid, run_id, frame_id, max(offset, 0), limit)
+            failure = None
+            if remote and self._online():
+                try:
+                    return self.backend.get_frame(sid, run_id, frame_id, max(offset, 0), limit)
+                except (OSError, HTTPException, RuntimeError, ValueError) as exc:
+                    if not self.backend.local:
+                        raise
+                    failure = exc
             if not self.backend.local:
                 raise ValueError('Preview unavailable')
             rows = self._traces(path)
@@ -1681,7 +1794,12 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                 row = next((r for r in self._read_history(sid) if r.get('run_id') == run_id), {})
             if frame_id and row.get('main_frame_id') and frame_id != row.get('main_frame_id'):
                 row = next((f for f in row.get('sql_frames') or [] if f.get('frame_id') == frame_id), {})
-            return csv_preview(row, limit)
+            try:
+                return csv_preview(row, limit)
+            except (OSError, ValueError):
+                if failure:
+                    raise failure
+                raise
         def done(value, error):
             if record is self._current():
                 self.framePreviewReady.emit(run_id, frame_id, {'error': str(error)} if error else value)
@@ -1689,7 +1807,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Slot(str)
     def loadDiagnosis(self, run_id):
-        if not self.supportsDiagnosisSummary:
+        if not self._online() or not self.supportsDiagnosisSummary:
             return
         record, sid = self._current(), self.sessionId
         def done(value, error):
@@ -1697,7 +1815,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                 summary = (value.get('diagnosis_summary', value.get('summary', value))
                            if isinstance(value, dict) else value)
                 self.diagnosisReady.emit(run_id, '' if error or not summary else
-                                         summary if isinstance(summary, str) else json.dumps(summary, ensure_ascii=False))
+                                         diagnosis_text(summary, getattr(self.b, 'language', '') == 'en'))
         self._submit(lambda: self.backend.diagnosis(sid, run_id), done)
 
     def _save_export(self, record, run_id, frame_id, value):
@@ -1722,20 +1840,32 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
                 self.b.openChatboxPath(export['csv_path'], True)
             elif export.get('download_url'):
                 self.b.openConversationUrl(export['download_url'])
-        self._submit(lambda: self.backend.export_frame(sid, run_id, frame_id), done)
+        try:
+            paths = self._engine_paths() if self.backend.local and not self._online() else None
+        except ValueError as error:
+            self.b.toast.emit(str(error))
+            return
+
+        def export_frame():
+            if paths:
+                self.daemon.ensure(*paths)
+            return self.backend.export_frame(sid, run_id, frame_id)
+        self._submit(export_frame, done)
 
     def _capture(self, record, event):
         key = (record.key, event['id'])
         if event.get('phase') == 'start':
             args = self._asks[key] = event.get('args') or {}
             self._stop_stream(record)
-            record.database_ask = dict(running=True, run_id=args.get('run_id') or '',
+            record.database_manager = self
+            record.database_discovery = None
+            record.database_ask = dict(running=True, run_id='', parent_run_id=args.get('run_id') or '',
                                        request_id=args.get('request_id') or event['id'],
                                        question=args.get('question') or '', stage='', stage_message='',
                                        started_at=event.get('timestamp') or int(time.time() * 1000))
             if not self._elapsed.isActive() and QCoreApplication.instance() is not None:
                 self._elapsed.start()
-            self._progress(record, args)
+            self._progress(record, record.database_ask)
             return
         args = self._asks.pop(key, {}) or event.get('args') or {}
         data = event.get('result') or {}
@@ -1812,7 +1942,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
     def close(self):
         self._closed = True
         for stream in self._streams.values():
-            stream.stopped.set()
+            stream.stop()
         self._streams.clear()
         self._elapsed.stop()
         self.timer.stop()

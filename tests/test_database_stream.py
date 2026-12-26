@@ -47,7 +47,6 @@ class _Backend:
     def __init__(self, events=(), snapshot=None):
         self.events = tuple(events)
         self.snapshot = snapshot
-        self._active_streams = {}
 
     def subscribe_events(self, sid, rid, after):
         return iter(self.events)
@@ -101,15 +100,14 @@ class DatabaseStreamTests(unittest.TestCase):
             protocol_version = "HTTP/1.0"
 
             def do_GET(self):
-                started.set()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                self.wfile.write(b": connected\n\n")
+                self.wfile.write(b'data: {"run_id":"r","seq":1,"type":"run.started"}\n\n')
                 self.wfile.flush()
                 try:
-                    while True:
-                        time.sleep(0.05)
+                    self.connection.settimeout(5)
+                    self.connection.recv(1)
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
 
@@ -123,7 +121,7 @@ class DatabaseStreamTests(unittest.TestCase):
             "endpoint": lambda _self: (server.server_port, "admin-token"),
         })()
         backend = PersonalBackend(daemon, lambda: {})
-        stream = DatabaseRunStream(backend, "s", "r", lambda event: None)
+        stream = DatabaseRunStream(backend, "s", "r", lambda event: started.set())
         stream.start()
         self.assertTrue(started.wait(2))
         started_at = time.monotonic()

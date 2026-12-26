@@ -75,6 +75,30 @@ class KnowledgePayloadTests(unittest.TestCase):
     def test_rule_normalizes_empty_source_to_null(self):
         self.assertIsNone(KnowledgeOperations()._normalized_rule({"title": "x", "logical_source_id": ""})["logical_source_id"])
 
+    def test_synonym_requires_table_and_preserves_integer_revision_on_update(self):
+        with self.assertRaisesRegex(ValueError, "适用数据表"):
+            KnowledgeOperations._normalized_synonym({"id": "s1", "revision": 1,
+                                                     "synonym": "销售", "canonical": "amount"})
+        item = KnowledgeOperations._normalized_synonym({"id": "s1", "revision": 4,
+                                                        "table_name": "orders", "synonym": "销售",
+                                                        "canonical": "amount"})
+        self.assertEqual((item["id"], item["revision"], item["table_name"]), ("s1", 4, "orders"))
+        with self.assertRaises(ValueError):
+            KnowledgeOperations._normalized_synonym({"id": "s1", "revision": "4",
+                                                     "table_name": "orders", "synonym": "销售",
+                                                     "canonical": "amount"})
+
+    def test_example_requires_referenced_table_and_preserves_integer_revision_on_update(self):
+        base = {"id": "e1", "revision": 2, "question": "销售额？", "sql": "select 1",
+                "verified_by_user": True}
+        with self.assertRaisesRegex(ValueError, "至少需要引用一个数据表"):
+            KnowledgeOperations._normalized_example(base)
+        item = KnowledgeOperations._normalized_example(dict(base, referenced_tables=["orders"]))
+        self.assertEqual((item["id"], item["revision"], item["referenced_tables"]),
+                         ("e1", 2, ["orders"]))
+        with self.assertRaises(ValueError):
+            KnowledgeOperations._normalized_example(dict(base, revision="2", referenced_tables=["orders"]))
+
 
 class KnowledgePreviewTests(unittest.TestCase):
     def setUp(self):

@@ -268,7 +268,7 @@ def execute(manager, args, reply, *, active=lambda: True):
         target_kind = 'synonyms' if kind == 'synonym' else 'examples'
         if action == 'delete':
             fn = db._knowledge_mutation
-            return fn(scope, key, target_kind, None, uid,
+            return fn(scope, key, target_kind, None, uid, revision=payload.get('revision'),
                       after=lambda result: reply(dict(deleted=True)),
                       error_after=lambda error: reply(error=error))
         item = dict(payload)

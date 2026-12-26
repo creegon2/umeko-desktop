@@ -25,7 +25,7 @@ Item {
     readonly property bool mixedDatabaseAttachments: databaseEnabled && databaseManager.supportsDocuments && hasDatabaseAttachment && hasOrdinaryDocumentAttachment
     readonly property int databaseVisibleCount: databaseManager && typeof databaseManager.readySourceCount === "number"
         ? databaseManager.readySourceCount : attachmentItems.filter(item => item && item.databaseUsage === "database").length
-    readonly property bool databaseScopeVisible: !launchMode && (databaseEnabled
+    readonly property bool databaseScopeVisible: !launchMode && ((databaseEnabled && databaseManager.sessionExplicitlyEnabled === true)
         || hasDatabaseAttachment || databaseVisibleCount > 0
         || !!databaseManager?.activeAsk?.running)
     readonly property real databaseScopeHeight: databaseScopeVisible ? Theme.control(27) : 0

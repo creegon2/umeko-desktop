@@ -118,6 +118,7 @@ ColumnLayout {
                 delegate: Row {
                     required property var modelData
                     required property int index
+                    readonly property int rowIndex: index
                     property var values: modelData
                     height: Theme.control(28)
                     spacing: 0
@@ -128,7 +129,7 @@ ColumnLayout {
                             property var values: parent.values
                             width: root.cellWidth
                             height: parent.height
-                            color: (parent.index % 2) ? Theme.bg : Theme.surface
+                            color: (parent.rowIndex % 2) ? Theme.bg : Theme.surface
                             border.color: Theme.line
                             Text {
                                 anchors.fill: parent

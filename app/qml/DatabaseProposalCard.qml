@@ -10,7 +10,7 @@ ColumnLayout {
     readonly property var proposal: (kind === "rule" ? trace.rule_proposal : trace.description_proposal) || ({})
     readonly property bool available: Object.keys(proposal).length > 0 && !trace.proposal_state?.[kind]
     property string scope: proposal.scope || trace.scope || "session"
-    property string scopeId: proposal.scope_id || trace.scope_id || manager.workspaceScopeId || manager.sessionId || "global"
+    property string scopeId: proposal.scope_id || trace.scope_id || fallbackScopeId()
     property string titleValue: proposal.title || proposal.name || ""
     property string contentValue: proposal.content || proposal.desc || proposal.description || ""
     spacing: 7

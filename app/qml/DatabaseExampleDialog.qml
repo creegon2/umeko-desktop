@@ -15,8 +15,27 @@ PidPopup {
     property string scopeId: "global"
     property var item: ({})
     property var sources: []
+    property string saveToken: ""
+    readonly property var tables: tablesField.text.split(",").map(s => s.trim()).filter(Boolean)
+    Connections {
+        target: root.manager
+        ignoreUnknownSignals: true
+        function onExampleSaveFinished(token, ok) {
+            if (!token || token !== root.saveToken) return
+            root.saveToken = ""
+            if (ok) root.close()
+        }
+    }
+    palette.base: Theme.bg
+    palette.text: Theme.ink
+    palette.button: Theme.surface
+    palette.buttonText: Theme.ink
+    palette.placeholderText: Theme.muted
+    palette.highlight: Theme.accent
+    palette.highlightedText: Theme.bg
 
     function openFor(value, targetScope, targetId) {
+        saveToken = ""
         item = value || ({})
         scope = targetScope || "global"
         scopeId = targetId || "global"
@@ -29,15 +48,17 @@ PidPopup {
         open()
     }
     function save() {
-        const payload = {id: item.id || null, question: questionField.text.trim(), sql: sqlField.text.trim(),
-                         referenced_tables: tablesField.text.split(",").map(s => s.trim()).filter(Boolean),
+        if (!tables.length || saveToken || !questionField.text.trim() || !sqlField.text.trim()) return
+        const payload = {id: item.id || null,
+                         question: questionField.text.trim(), sql: sqlField.text.trim(),
+                         referenced_tables: tables,
                          notes: notesField.text.trim(), verified_by_user: true,
                          origin_run_id: item.origin_run_id || null, origin_frame_id: item.origin_frame_id || null,
                          enabled: item.enabled !== false,
                          logical_source_id: sources[sourceField.currentIndex - 1]?.source_id || null}
-        if (typeof manager.saveExample === "function") manager.saveExample(scope, scopeId, payload)
-        else if (typeof manager.saveKnowledge === "function") manager.saveKnowledge(scope, scopeId, "example", payload)
-        close()
+        if (item.id) payload.revision = item.revision
+        saveToken = Date.now().toString() + Math.random().toString()
+        manager.saveExample(scope, scopeId, payload, saveToken)
     }
 
     contentItem: Flickable {
@@ -71,7 +92,7 @@ PidPopup {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); onClicked: root.close() }
-                ActionButton { objectName: "databaseExampleSave"; primary: true; text: I18n.t("保存范例"); enabled: !!questionField.text.trim() && !!sqlField.text.trim() && !root.manager?.engineVersionMismatch; onClicked: root.save() }
+                ActionButton { objectName: "databaseExampleSave"; primary: true; text: I18n.t("保存范例"); enabled: !!questionField.text.trim() && !!sqlField.text.trim() && root.tables.length > 0 && !root.saveToken && !root.manager?.engineVersionMismatch; onClicked: root.save() }
             }
         }
     }

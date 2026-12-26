@@ -31,6 +31,7 @@ class KnowledgeOperations(QObject):
     knowledgeChanged = Signal()
     knowledgePreviewChanged = Signal()
     savedQuestionsChanged = Signal()
+    exampleSaveFinished = Signal(str, bool)
 
     def _init_knowledge(self):
         self._knowledge_rows = {}
@@ -139,7 +140,7 @@ class KnowledgeOperations(QObject):
                 self.daemon.revoke(key, generation)
 
     def _knowledge_done(self, scope, key, result, error, after=None, error_after=None):
-        self._start_end(error if not self.daemon.live() else None)
+        self._start_end(error if not self._online() else None)
         if error:
             if error_after:
                 error_after(error)
@@ -297,6 +298,7 @@ class KnowledgeOperations(QObject):
             if rows != self._knowledge_rows.get(pair):
                 self._knowledge_rows[pair] = rows
                 self.knowledgeChanged.emit()
+                self.changed.emit()
             return
         if not (self.supportsDocuments or self.supportsKnowledge):
             return
@@ -377,11 +379,19 @@ class KnowledgeOperations(QObject):
     @staticmethod
     def _normalized_synonym(payload):
         item = dict(payload or {})
+        item_id = str(item.get("id") or "").strip()
+        if item_id:
+            item["id"] = item_id
+            revision = item.get("revision")
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                raise ValueError("编辑同义词需要有效的 revision。")
         item["logical_source_id"] = str(item.get("logical_source_id") or "") or None
         item["table_name"] = str(item.get("table_name") or "").strip()
         item["column_name"] = str(item.get("column_name") or "").strip()
         item["synonym"] = str(item.get("synonym") or "").strip()
         item["canonical"] = str(item.get("canonical") or "").strip()
+        if not item["table_name"]:
+            raise ValueError("适用数据表不能为空。")
         if not item["synonym"] or not item["canonical"]:
             raise ValueError("同义词和标准名称不能为空。")
         item["enabled"] = bool(item.get("enabled", True))
@@ -390,6 +400,12 @@ class KnowledgeOperations(QObject):
     @staticmethod
     def _normalized_example(payload):
         item = dict(payload or {})
+        item_id = str(item.get("id") or "").strip()
+        if item_id:
+            item["id"] = item_id
+            revision = item.get("revision")
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                raise ValueError("编辑问答范例需要有效的 revision。")
         item["logical_source_id"] = str(item.get("logical_source_id") or "") or None
         item["question"] = str(item.get("question") or "").strip()
         item["sql"] = str(item.get("sql") or "").strip()
@@ -398,16 +414,19 @@ class KnowledgeOperations(QObject):
             refs = [refs]
         if not isinstance(refs, (list, tuple)):
             refs = []
-        item["referenced_tables"] = [str(ref).strip() for ref in refs if str(ref).strip()]
+        item["referenced_tables"] = [ref.strip() for ref in refs if isinstance(ref, str) and ref.strip()]
         item["verified_by_user"] = item.get("verified_by_user") is True
         item["enabled"] = bool(item.get("enabled", True))
         if not item["question"] or not item["sql"]:
             raise ValueError("问答范例的问题和 SQL 不能为空。")
+        if not item["referenced_tables"]:
+            raise ValueError("问答范例至少需要引用一个数据表。")
         if not item["verified_by_user"]:
             raise ValueError("问答范例必须经过用户确认。")
         return item
 
-    def _knowledge_mutation(self, scope, scope_id, kind, payload=None, uid="", after=None, error_after=None):
+    def _knowledge_mutation(self, scope, scope_id, kind, payload=None, uid="", after=None, error_after=None,
+                            revision=None):
         if not self.scopeWritable(scope):
             raise ValueError("当前资料范围为只读。")
         if (kind == "synonyms" and not self.supportsSynonyms or
@@ -420,7 +439,7 @@ class KnowledgeOperations(QObject):
 
         def mutate():
             if payload is None:
-                return self.backend.delete_knowledge(scope, key, kind, uid)
+                return self.backend.delete_knowledge(scope, key, kind, uid, revision=revision)
             return self.backend.save_knowledge(scope, key, kind, payload)
 
         def work():
@@ -432,7 +451,7 @@ class KnowledgeOperations(QObject):
         self._start_begin()
 
         def done(result, error):
-            self._start_end(error if not getattr(self.daemon, "live", lambda: False)() else None)
+            self._start_end(error if not self._online() else None)
             if error:
                 if error_after:
                     error_after(error)
@@ -462,19 +481,27 @@ class KnowledgeOperations(QObject):
         self.saveSynonym(scope, scope_id, item)
 
     @Slot(str, str, str)
-    def deleteSynonym(self, scope, scope_id, uid):
+    @Slot(str, str, str, "QVariant")
+    def deleteSynonym(self, scope, scope_id, uid, revision=None):
         try:
-            self._knowledge_mutation(scope, scope_id, "synonyms", None, str(uid or ""))
+            self._knowledge_mutation(scope, scope_id, "synonyms", None, str(uid or ""), revision=revision)
         except (ValueError, OSError, RuntimeError) as exc:
             self.b.toast.emit(str(exc))
 
     @Slot(str, str, "QVariantMap")
-    def saveExample(self, scope, scope_id, payload):
+    @Slot(str, str, "QVariantMap", str)
+    def saveExample(self, scope, scope_id, payload, token=""):
+        def failed(error):
+            self.b.toast.emit(str(error))
+            self.exampleSaveFinished.emit(token, False)
+
         try:
             self._knowledge_mutation(scope, scope_id, "examples", self._normalized_example(payload),
-                                     str((payload or {}).get("id") or ""))
+                                     str((payload or {}).get("id") or ""),
+                                     after=lambda _: self.exampleSaveFinished.emit(token, True),
+                                     error_after=failed)
         except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
+            failed(exc)
 
     @Slot(str, str, str, "QVariantMap")
     def updateExample(self, scope, scope_id, uid, payload):
@@ -483,9 +510,10 @@ class KnowledgeOperations(QObject):
         self.saveExample(scope, scope_id, item)
 
     @Slot(str, str, str)
-    def deleteExample(self, scope, scope_id, uid):
+    @Slot(str, str, str, "QVariant")
+    def deleteExample(self, scope, scope_id, uid, revision=None):
         try:
-            self._knowledge_mutation(scope, scope_id, "examples", None, str(uid or ""))
+            self._knowledge_mutation(scope, scope_id, "examples", None, str(uid or ""), revision=revision)
         except (ValueError, OSError, RuntimeError) as exc:
             self.b.toast.emit(str(exc))
 
@@ -546,9 +574,6 @@ class KnowledgeOperations(QObject):
                     body = {"items": [self._normalized_description(item) for item in items]}
                     uid = ""  # Descriptions are upserted by table and column.
             key = self._knowledge_key(scope, scope_id, create=True)
-            route = self._knowledge_path(scope, key, kind + "s")
-            if uid:
-                route += "/" + quote(str(uid), safe="")
             timeout = 180 if body and kind == "document" else 30
             def remember_document(result):
                 new_id = (result.get("id") if isinstance(result, dict) else None) or uid
@@ -558,8 +583,22 @@ class KnowledgeOperations(QObject):
                 if after:
                     after(result)
 
-            self._start_admin_async(scope, key, method, route, body, timeout,
-                                    after=remember_document if kind == "document" else after, error_after=error_after)
+            if not self.backend.local:
+                target_kind = kind + "s"
+                def remote_work():
+                    if payload is None:
+                        return self.backend.delete_knowledge(scope, key, target_kind, uid)
+                    return self.backend.save_knowledge(scope, key, target_kind, dict(body, id=uid) if uid else body)
+                self._start_begin()
+                self._submit(remote_work, lambda result, error: self._knowledge_done(
+                    scope, key, result, error,
+                    remember_document if kind == "document" else after, error_after))
+            else:
+                route = self._knowledge_path(scope, key, kind + "s")
+                if uid:
+                    route += "/" + quote(str(uid), safe="")
+                self._start_admin_async(scope, key, method, route, body, timeout,
+                                        after=remember_document if kind == "document" else after, error_after=error_after)
         except (ValueError, OSError, RuntimeError) as exc:
             if error_after:
                 error_after(exc)
@@ -702,7 +741,7 @@ class KnowledgeOperations(QObject):
         if grant:
             self._revoke_preview(grant)
         if hasattr(self, "_start_end"):
-            self._start_end(error if not self.daemon.live() else None)
+            self._start_end(error if not self._online() else None)
         if error:
             message = self._error_text(error)
             self._knowledge_preview = dict(self._knowledge_preview, status="failed", error=message, visible=True)

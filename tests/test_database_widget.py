@@ -48,6 +48,17 @@ class DatabaseWidgetTests(unittest.TestCase):
             raise ValueError(error) if isinstance(error, str) else error
         return result
 
+    def test_manifest_question_and_revision_match_widget(self):
+        path = Path(__file__).resolve().parents[1] / 'umeko-plugins/database/manifest.json'
+        schema = json.loads(path.read_text('utf8'))['agent']['methods']['manage']['parameters']
+        self.assertEqual(schema['properties']['question']['type'], 'string')
+        self.assertIn('revision', schema['properties']['payload']['description'])
+        result = self.invoke('save_question', scope='global', question='Total?', confirm=True)
+        self.assertEqual(result['question'], 'Total?')
+        self.db._disk['capabilities'].append('knowledge_synonyms_v1')
+        self.invoke('delete', kind='synonym', scope='global', id='s', payload={'revision': 2}, confirm=True)
+        self.db.daemon.request.assert_called_with('DELETE', '/admin/scopes/global/synonyms/s?revision=2')
+
     def test_clear_removes_both_logs_only_and_discards_inflight_page(self):
         db, record = self.db, self.b._view
         record.data_qa_id = 'a' * 16

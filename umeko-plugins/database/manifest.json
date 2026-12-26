@@ -86,9 +86,13 @@
               "type": "string",
               "description": "Source file inside the active workspace."
             },
+            "question": {
+              "type": "string",
+              "description": "Question text for save_question."
+            },
             "payload": {
               "type": "object",
-              "description": "Rule: title, content, enabled, rule_key, logical_source_id. Description: logical_source_id, table_name, column_name, content. Preview: logical_source_id, force_model_conversion. Commit: items. Synonym: synonym, canonical, logical_source_id, table_name, column_name. Example: question, sql, referenced_tables, verified_by_user (only after human review). Saved question: question, source_id (project or global)."
+              "description": "Rule: title, content, enabled, rule_key, logical_source_id. Description: logical_source_id, table_name, column_name, content. Preview: logical_source_id, force_model_conversion. Commit: items. Synonym: synonym, canonical, logical_source_id, table_name, column_name, integer revision (required when editing, include when deleting). Example: question, SQL (sql), referenced_tables (required), verified_by_user (only after human review), integer revision (required when editing, include when deleting). Saved question: question, source_id (project or global)."
             },
             "offset": {
               "type": "integer",

@@ -50,6 +50,7 @@ Column {
     function databaseStageLabel(value) {
         const stage = String(value || "")
         const labels = {
+            analyzing: I18n.language === "en" ? "Analyzing" : "正在分析",
             queued: I18n.language === "en" ? "Queued" : "排队中",
             planning: I18n.language === "en" ? "Planning query" : "规划查询",
             loading_schema: I18n.language === "en" ? "Loading schema" : "读取表结构",
@@ -61,7 +62,6 @@ Column {
             failed: I18n.language === "en" ? "Failed" : "失败"
         }
         if (Object.prototype.hasOwnProperty.call(labels, stage)) return labels[stage]
-        if (stage) return stage.replace(/_/g, " ")
         return I18n.language === "en" ? "Querying database" : "正在查询数据库"
     }
     onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, actualTools.length)

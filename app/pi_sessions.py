@@ -507,15 +507,8 @@ class PiSessionPool(QObject):
         owner = self.parent()
         database = getattr(owner, 'database', None) if owner is not None else None
         database = database or getattr(record, 'database_manager', None)
-        streams = getattr(database, '_streams', None)
-        if streams is not None:
-            stream = streams.pop(record.key, None)
-            if stream is not None:
-                stop = getattr(stream, 'stop', None)
-                if callable(stop):
-                    stop()
-                else:
-                    stream.stopped.set()
+        if database is not None:
+            database._stop_stream(record)
         record.database_ask = {}
         release(record)
         if getattr(record, 'database_clarification', '') and (daemon := getattr(record, 'database_turn_daemon', None)):
