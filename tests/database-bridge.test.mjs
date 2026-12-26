@@ -148,6 +148,54 @@ test('real bridge captures a long structured Database SQL trace during a fake mo
   assert.ok(requests >= 2);
 });
 
+for (const [question, check] of [
+  ['text-only-clarify', result => {
+    assert.equal(result.run_id, 'r-text');
+    assert.equal(result.status, 'clarify');
+    assert.equal(result.clarification?.question, 'Which date column?');
+  }],
+  ['text-only-aux', result => {
+    assert.equal(result.run_id, 'r-aux');
+    assert.equal(result.auxiliary_pending, true);
+    assert.equal(result.last_seq, 62);
+    assert.equal(result.answer, 'West 1000000.00');
+  }],
+]) {
+test('real bridge unwraps text-only JSON MCP ask result: ' + question, async t => {
+  let requests = 0;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw); requests++;
+    const toolCall = requests === 1;
+    const chunks = toolCall ? [
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'db-call', type: 'function', function: { name: 'mcp__umeko_database__ask', arguments: JSON.stringify({ question }) } }] }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ] : [
+      { choices: [{ index: 0, delta: { role: 'assistant', content: 'done' }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop', usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 } }] },
+    ];
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const chunk of chunks) res.write(`data: ${JSON.stringify({ id: 'fake', object: 'chat.completion.chunk', created: 1, model: body.model, ...chunk })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const gateway = `http://127.0.0.1:${server.address().port}/`;
+  t.after(() => server.close());
+  const fixture = await launch(t, true, gateway);
+  const traces = [];
+  await fixture.command({ type: 'prompt', model: 'fake', text: question }, async event => {
+    if (event.type === 'database_activate') {
+      fixture.send({ type: 'database_activate_response', sessionId: fixture.sessionId, id: event.id,
+        descriptor: { launcher: process.execPath, args: [fileURLToPath(new URL('./database-fixture.mjs', import.meta.url))], workspace: fixture.work, env: {} } });
+    }
+    if (event.type === 'database_trace') traces.push(event);
+  });
+  const end = traces.find(event => event.phase === 'end');
+  assert.ok(end, JSON.stringify(traces));
+  check(end.result);
+});
+}
+
 const ordinaryReason = '用户已将该附件设为普通附件，请直接使用普通文件工具处理，不要导入数据库。';
 function assertOrdinaryBlock(events, toolName = 'mcp__umeko_database__add_data_file') {
   const blocked = events.find(event => event.type === 'tool' &&

@@ -321,3 +321,49 @@ class ExperienceTests(unittest.TestCase):
         self.assertFalse(stream.is_alive())
         self.assertEqual([e['type'] for e in events], ['stage.changed', 'snapshot', 'answer.updated'])
         self.assertEqual(requests[-1], '/admin/sessions/s/runs/r/events?after=2')
+
+    def test_mcp_text_wrapper_preserves_clarification_and_auxiliary_stream(self):
+        with unittest.mock.patch.object(DatabaseRunStream, 'start'):
+            # 1) Text-only JSON MCP wrapper for clarification preserves card & sanitizes dict preview
+            clar_payload = dict(run_id='r-clar', status='clarify', auxiliary_pending=False,
+                                answer_preview="{'question': '按哪个日期汇总？', 'options': []}",
+                                clarification=dict(question='按哪个日期汇总？', allow_custom=True,
+                                                   options=[dict(title='下单日期')]))
+            self.db.handle_event(self.record, dict(type='database_trace', phase='start', id='c1',
+                                                   args=dict(question='统计销售')))
+            self.db.handle_event(self.record, dict(type='database_trace', phase='end', id='c1',
+                                                   result=dict(content=[dict(type='text', text=json.dumps(clar_payload))],
+                                                               isError=False)))
+            self.assertEqual(self.db.pendingClarification.get('run_id'), 'r-clar')
+            self.assertEqual(self.db.pendingClarification.get('question'), '按哪个日期汇总？')
+            clar_row = next(r for r in self.db.traceRows('') if r.get('run_id') == 'r-clar')
+            self.assertEqual(clar_row['answer_preview'], '按哪个日期汇总？')
+            # Empty wrapper without payload must NOT wipe an active clarification
+            self.db.handle_event(self.record, dict(type='database_trace', phase='end', id='c1b',
+                                                   result=dict(content=[], isError=False)))
+            self.assertEqual(self.db.pendingClarification.get('run_id'), 'r-clar')
+
+            # 2) Text-only JSON MCP wrapper with auxiliary_pending=True keeps SSE alive until answer.updated
+            self.db.handle_event(self.record, dict(type='database_trace', phase='start', id='c2',
+                                                   args=dict(question='大区销售')))
+            self.db.handle_event(self.record, dict(type='database_progress', request_id='req2',
+                                                   run_id='r-aux', stage='executing_sql'))
+            stream = self.db._streams[self.record.key]
+            ready = dict(run_id='r-aux', revision=1, status='done', auxiliary_pending=True, last_seq=62,
+                         answer='West 1000000.00 / East 500000.00', main_frame_id='f1')
+            self.db._run_event(self.record, stream, dict(type='answer.ready', seq=62, payload=ready))
+            self.db.handle_event(self.record, dict(type='database_trace', phase='end', id='c2',
+                                                   result=dict(content=[dict(type='text', text=json.dumps(ready))],
+                                                               isError=False)))
+            self.assertFalse(stream.stopped.is_set())
+            self.assertTrue(self.db.activeAsk.get('running'))
+            updated = dict(run_id='r-aux', revision=2, status='done', auxiliary_pending=False, last_seq=65,
+                           answer='West 725457.82 / East 678781.24', main_frame_id='f1',
+                           number_check=dict(status='corrected', mismatch_count=2),
+                           followups=['按季度拆分各区销售额'])
+            self.db._run_event(self.record, stream, dict(type='answer.updated', seq=65, payload=updated))
+            aux_row = next(r for r in self.db.traceRows('') if r.get('run_id') == 'r-aux')
+            self.assertEqual(aux_row['answer'], 'West 725457.82 / East 678781.24')
+            self.assertEqual(aux_row['number_check']['mismatch_count'], 2)
+            self.assertTrue(stream.stopped.is_set())
+            self.assertFalse(self.db.activeAsk)

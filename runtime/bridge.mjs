@@ -1039,12 +1039,28 @@ async function bindSession(session) {
     }
     // Database traces use the raw MCP structured result.  Pi's content text is
     // intentionally limited to 8 KiB for the chat transcript and can never be
-    // used as the SQL/CSV trace source.
+    // used as the SQL/CSV trace source.  When an MCP tool returns JSON inside
+    // text blocks without MCP structuredContent (as Python's mcp SDK does for
+    // unparameterized dict returns), unwrap the full JSON payload directly.
     if ((event.type === "tool_execution_start" || event.type === "tool_execution_end") &&
         event.toolName === "mcp__umeko_database__ask") {
-      const structured = event.type === "tool_execution_end"
-        ? (event.result?.structuredContent?.structuredContent ?? event.result?.structuredContent)
-        : undefined;
+      let structured;
+      if (event.type === "tool_execution_end") {
+        const direct = event.result?.structuredContent?.structuredContent;
+        const raw = event.result?.structuredContent;
+        if (direct && typeof direct === "object") structured = direct;
+        else if (raw && typeof raw === "object" && !Array.isArray(raw.content)) structured = raw;
+        else {
+          const text = textOf(raw?.content ?? event.result?.content).trim();
+          if (text.startsWith("{")) {
+            try {
+              const parsed = JSON.parse(text);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) structured = parsed;
+            } catch {}
+          }
+          if (!structured) structured = raw;
+        }
+      }
       emit({ type: "database_trace", sessionId: session.sessionManager.getSessionId(), phase: event.type === "tool_execution_start" ? "start" : "end",
         id: event.toolCallId, args: event.args, result: structured,
         isError: event.type === "tool_execution_end" ? !!event.isError : false,

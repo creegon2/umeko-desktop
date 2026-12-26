@@ -163,8 +163,13 @@ ColumnLayout {
                 font.pixelSize: Theme.font(11)
             }
             Text {
-                visible: !!(root.trace.answer || root.trace.answer_preview)
-                text: root.trace.answer || root.trace.answer_preview || ""
+                readonly property string displayAnswer: root.trace.answer
+                    || ((["clarify", "clarification", "suspended"].indexOf(root.trace.status || "") >= 0
+                         && root.trace.clarification && root.trace.clarification.question)
+                        ? root.trace.clarification.question
+                        : (root.trace.answer_preview || ""))
+                visible: !!displayAnswer
+                text: displayAnswer
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
