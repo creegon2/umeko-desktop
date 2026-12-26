@@ -14,7 +14,7 @@ Item {
     readonly property alias contextMenu: contextIndicator
     readonly property int queueOffset: queued.height
     readonly property var attachmentItems: backend ? backend.attachments : []
-    readonly property var databaseManager: backend && backend.database ? backend.database : null
+    readonly property var databaseManager: backend && backend.team?.mode !== "team" && backend.database ? backend.database : null
     readonly property var pendingClarification: databaseManager ? databaseManager.pendingClarification : null
     readonly property bool clarificationVisible: !!pendingClarification && !!pendingClarification.question
     readonly property bool databaseEnabled: !!databaseManager && databaseManager.sessionEnabled === true

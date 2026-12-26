@@ -29,6 +29,7 @@ ApplicationWindow {
     readonly property var appWindow: window
     readonly property var scheduledSessions: backend.desktopPlugins.scheduledSessions
     readonly property var scheduledSessionDetails: backend.desktopPlugins.scheduledSessionDetails
+    readonly property bool teamDatabaseMode: !!backend.team && backend.team.mode === "team"
     property double sidebarNowMs: Date.now()
     Timer {
         id: sidebarElapsedClock
@@ -417,6 +418,10 @@ ApplicationWindow {
     function openDatabaseChat() {
         // groupPageOpen is derived from page.
         window.page = "chat"
+        if (window.teamDatabaseMode) {
+            if (backend.team && typeof backend.team.refreshTeamState === "function") backend.team.refreshTeamState()
+            return true
+        }
         if (!backend.database.sessionSupported || backend.historyOnly || !backend.desktopPlugins.openPage("database")) {
             backend.toast("当前会话暂不支持本地数据库，已切回对话页面。")
             return false
@@ -425,7 +430,12 @@ ApplicationWindow {
         return true
     }
     function openDatabaseSettings() { settings(15) }
+    function openTeamLogin() { teamLoginDialog.openForLogin() }
+    function openTeamPasswordChange() { teamPasswordDialog.openForChange() }
+    function openTeamAdminConsole() { settings(15); Qt.callLater(() => { if (settingsPage && settingsPage.openTeamAdminConsole) settingsPage.openTeamAdminConsole() }) }
     readonly property bool localCapabilitiesVisible: !!capabilitiesDialog.item?.visible
+    TeamLoginDialog { id: teamLoginDialog; onPasswordRequired: window.openTeamPasswordChange() }
+    TeamPasswordChangeDialog { id: teamPasswordDialog }
     function openLocalCapabilities(packageId) {
         backend.localCapabilities.ensureRefreshed()
         capabilitiesDialog.packageId = packageId
@@ -2034,7 +2044,7 @@ ApplicationWindow {
             }
             Item {
                 id: apiStatus; objectName: "apiProxySidebarStatus"; visible: backend.serverRunning
-                x: 26; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 9; width: parent.width - 52; height: 29
+                x: 26; anchors.bottom: workspaceSwitcherHost.top; anchors.bottomMargin: 9; width: parent.width - 52; height: 29
                 Rectangle { x: 1; y: 10; width: 6; height: 6; radius: 3; color: "#72a783" }
                 Text { font.family: Theme.fontFamily; x: 17; y: 5; width: Math.max(0, apiPort.x - x - 8); elide: Text.ElideRight; text: I18n.t("API 代理运行中"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
                 Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + UiSettings.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
@@ -2073,6 +2083,14 @@ ApplicationWindow {
                         font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
                     }
                 }
+            }
+            Item {
+                id: workspaceSwitcherHost
+                objectName: "workspaceSwitcherHost"
+                x: 12; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 6
+                width: parent.width - 24; height: Theme.control(44)
+                visible: backend.team !== undefined && backend.team !== null
+                TeamWorkspaceSwitcher { anchors.fill: parent }
             }
             ActionButton {
                 id: settingsButton; objectName: "settingsButton"
@@ -2201,7 +2219,7 @@ ApplicationWindow {
         Item {
             id: chatPage; objectName: "chatPage"; anchors.top: parent.top; anchors.bottom: parent.bottom; width: parent.width - (window.page === "chat" ? webPane.animatedWidth : 0); clip: window.resizeLayoutHold
             readonly property Item chatFooter: backend.historyOnly ? archiveNotice : composer
-            visible: window.page === "chat" && !window.coworkEmpty
+            visible: window.page === "chat" && !window.coworkEmpty && !window.teamDatabaseMode
             opacity: visible ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
             ChatWallpaperLayer {
@@ -2566,6 +2584,31 @@ ApplicationWindow {
             }
         }
 
+        // Team queries execute in the hub-backed DatabaseBackend and use the
+        // same DatabasePane controls as Personal edition. Keeping this pane at
+        // the root of Main prevents team answers from entering ConversationPane
+        // history, local agents, or attachment workflows.
+        Loader {
+            id: teamDatabaseHost
+            objectName: "teamDatabaseHost"
+            anchors.fill: parent
+            visible: window.page === "chat" && window.teamDatabaseMode
+            active: visible
+            source: active ? Qt.resolvedUrl("DatabasePane.qml") : ""
+            onLoaded: item.live = true
+        }
+        Connections {
+            target: backend
+            function onDatabaseChanged() {
+                teamDatabaseHost.active = false
+                Qt.callLater(() => teamDatabaseHost.active = Qt.binding(() => teamDatabaseHost.visible))
+            }
+        }
+        Connections {
+            target: teamDatabaseHost.item
+            function onOpenSettingsRequested() { window.openDatabaseSettings() }
+        }
+
         Loader {
             id: workspaceGroupLoader
             property bool visited: false
@@ -2597,7 +2640,7 @@ ApplicationWindow {
             id: webPane
             onSideConfigureProvider: window.settings(0)
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
-            visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
+            visible: !window.teamDatabaseMode && (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
             anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
             preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, window.webPreferredWidth > 0 ? window.webPreferredWidth : sidebarResizeHandle.resizing && sidebarResizeHandle.webWidthAtPress > 0 ? sidebarResizeHandle.webWidthAtPress : Math.min(540, Math.max(350, parent.width * 0.46))))
             dragWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.dragWidth))

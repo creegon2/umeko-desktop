@@ -544,6 +544,7 @@ jobs:
               "$python_bin" tests/database_chips_offscreen.py
               "$python_bin" tests/database_materials_offscreen.py
               "$python_bin" tests/database_v05_offscreen.py
+              "$python_bin" tests/team_edition_offscreen.py
             fi
             "$python_bin" tests/input_method_ui_smoke.py
           }

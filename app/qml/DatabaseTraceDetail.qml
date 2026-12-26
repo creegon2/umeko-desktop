@@ -426,7 +426,9 @@ ColumnLayout {
                                 if (root.manager && typeof root.manager.stageStarter === "function")
                                     root.manager.stageStarter(question, root.activeFrame.source_id || root.trace.source_id || "",
                                                               root.trace.scope || "session")
-                                backend.send(question)
+                                if (backend?.team?.mode === "team") {
+                                    if (typeof backend?.askTeamQuestion === "function") backend.askTeamQuestion(question)
+                                } else backend.send(question)
                             }
                         }
                     }
@@ -438,6 +440,7 @@ ColumnLayout {
                 spacing: 6
                 ActionButton {
                     objectName: "databaseTracePinQuestion"
+                    visible: backend?.team?.mode !== "team"
                     text: I18n.t("收藏问题")
                     glyph: "pin"
                     quiet: true
@@ -447,7 +450,7 @@ ColumnLayout {
                 ActionButton {
                     objectName: "databaseTraceSaveExample"
                     visible: root.manager.supportsExamples && !!(root.activeFrame.sql || root.trace.sql)
-                    enabled: root.manager.scopeWritable(root.trace.scope || "session")
+                    enabled: backend?.team?.mode === "team" || root.manager.scopeWritable(root.trace.scope || "session")
                     text: I18n.t("存为标准范例")
                     quiet: true
                     onClicked: root.openExampleFromTrace()

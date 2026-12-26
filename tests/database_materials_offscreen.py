@@ -98,6 +98,13 @@ class Materials(ui.DatabaseWidgetOffscreenTests):
             self._click(self._find('databaseRuleSave'))
             self.assertEqual(post.call_args.args[2:4], ('POST', '/admin/scopes/global/rules'))
             self.assertEqual(post.call_args.args[4]['title'], 'Sales')
+            self.assertFalse(self._find('databaseRuleSave').isEnabled())
+            post.call_args.kwargs['error_after'](ValueError('个人知识不能覆盖团队公共规则'))
+            self.assertTrue(title.isVisible())
+            self.assertEqual(title.property('text'), 'Sales')
+            self.assertTrue(self._find('databaseRuleSaveStatus').isVisible())
+            self._click(self._find('databaseRuleSave'))
+            post.call_args.kwargs['after']({})
         QTest.qWait(400)
         for model in (False, True):
             db._knowledge_preview = dict(visible=True, scope='global', scope_id='global', kind='rules',
@@ -213,6 +220,7 @@ class Materials(ui.DatabaseWidgetOffscreenTests):
                 self.assertEqual(post.call_args.args[:3], ('session', key, 'PUT'))
                 self.assertEqual(post.call_args.args[4]['items'], [
                     dict(logical_source_id='sales', table_name='orders', column_name='amount', content='After refunds')])
+                post.call_args.kwargs['after']({})
             QTest.qWait(360)
             # A preview must not replace the list or jump back to the first item on return.
             db._knowledge_rows['session', key]['documents'] = [

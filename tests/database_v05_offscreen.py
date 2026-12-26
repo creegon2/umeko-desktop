@@ -225,6 +225,7 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
             self._click(self._find("databaseSynonymSave"))
             self.assertTrue(save_synonym.called)
             self.assertEqual(save_synonym.call_args.args[0:2], ("global", "global"))
+            manager.knowledgeSaveFinished.emit(save_synonym.call_args.args[3], True, "")
 
         QTest.qWait(420)
         self._click(add)

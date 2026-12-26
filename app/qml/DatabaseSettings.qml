@@ -9,10 +9,12 @@ Item {
     objectName: "databaseSettings"
     readonly property var db: backend.database
     readonly property var capabilities: backend.localCapabilities
-    readonly property bool supported: db?.supported !== false
+    readonly property bool localSupported: db?.localSupported ?? (db?.supported !== false)
     readonly property bool installed: !!db?.installed
     readonly property bool supportsDocuments: !!db?.supportsDocuments
-    implicitHeight: supported ? body.implicitHeight : unsupported.implicitHeight
+    readonly property var team: backend.team
+    readonly property bool teamMode: !!team && team.mode === "team"
+    implicitHeight: body.implicitHeight
 
     FileDialog {
         id: zipPicker
@@ -83,9 +85,32 @@ Item {
         id: body
         width: parent.width
         spacing: 14
-        visible: root.supported
         SectionCard {
-            visible: !root.installed
+            id: teamWorkspaceSettings
+            objectName: "teamWorkspaceSettings"
+            width: parent.width
+            padding: 20
+            ColumnLayout {
+                width: parent.width
+                spacing: 10
+                RowLayout {
+                    spacing: 10
+                    Glyph { name: root.teamMode ? "sidebar-group" : "file-database"; color: Theme.accent }
+                    ColumnLayout { Layout.fillWidth: true; spacing: 2
+                        Title { text: I18n.t("个人版与团队版") }
+                        Note { text: root.teamMode ? I18n.t("团队版 · %1").replace("%1", root.team?.teamName || I18n.t("团队")) : I18n.t("个人版（本机）") }
+                    }
+                    Rectangle { width: 8; height: 8; radius: 4; color: root.teamMode && root.team?.connected ? "#72a783" : Theme.muted }
+                }
+                Note { text: root.teamMode ? I18n.t("已连接：%1 · %2").replace("%1", root.team?.serverUrl || "").replace("%2", root.team?.isAdmin ? I18n.t("管理员") : I18n.t("成员")) : I18n.t("本机运行，无需登录或团队服务器。") }
+                Flow { Layout.fillWidth: true; spacing: 8
+                    ActionButton { objectName: "teamSwitchButton"; text: root.teamMode ? I18n.t("切换到个人版") : I18n.t("登录团队版"); primary: !root.teamMode; onClicked: { if (root.teamMode) root.team.switchToPersonal(); else root.Window.window?.openTeamLogin() } }
+                    ActionButton { objectName: "openTeamAdminButton"; visible: root.teamMode && root.team?.isAdmin; text: I18n.t("打开团队管理台"); onClicked: root.Window.window?.openTeamAdminConsole() }
+                }
+            }
+        }
+        SectionCard {
+            visible: root.localSupported && !root.teamMode && !root.installed
             width: parent.width
             padding: 20
             ColumnLayout {
@@ -188,7 +213,7 @@ Item {
             }
         }
         SectionCard {
-            visible: root.installed
+            visible: root.localSupported && !root.teamMode && root.installed
             width: parent.width
             padding: 20
             ColumnLayout {
@@ -279,6 +304,7 @@ Item {
             }
         }
         RowLayout {
+            visible: root.localSupported && !root.teamMode
             width: parent.width
             spacing: 7
             Glyph {
@@ -289,16 +315,17 @@ Item {
             }
             Note {
                 font.pixelSize: Theme.font(11)
+                visible: !root.teamMode
                 text: I18n.t("索引保存在本机。提问时，会将表结构和相关资料片段发送给当前对话的模型。")
             }
         }
-    }
-    SectionCard {
-        id: unsupported
-        visible: !root.supported; width: parent.width
-        ColumnLayout { width: parent.width; spacing: 8
-            Text { textFormat: Text.PlainText; text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
-            Text { textFormat: Text.PlainText; text: I18n.t("本地数据库引擎当前仅支持 Windows x64。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap }
+        SectionCard {
+            id: unsupported
+            visible: !root.teamMode && !root.localSupported; width: parent.width
+            ColumnLayout { width: parent.width; spacing: 8
+                Text { textFormat: Text.PlainText; text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+                Text { textFormat: Text.PlainText; text: I18n.t("本地数据库引擎当前仅支持 Windows x64。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap }
+            }
         }
     }
 }

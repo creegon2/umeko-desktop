@@ -9,8 +9,21 @@ ColumnLayout {
     property string kind: "rule"
     readonly property var proposal: (kind === "rule" ? trace.rule_proposal : trace.description_proposal) || ({})
     readonly property bool available: Object.keys(proposal).length > 0 && !trace.proposal_state?.[kind]
-    property string scope: proposal.scope || trace.scope || "session"
-    property string scopeId: proposal.scope_id || trace.scope_id || fallbackScopeId()
+    readonly property bool teamMember: backend?.team?.mode === "team" && !backend?.team?.isAdmin
+    readonly property bool teamMode: backend?.team?.mode === "team"
+    property string pendingToken: ""
+    property string pendingRun: ""
+    Connections {
+        target: backend?.team || null
+        ignoreUnknownSignals: true
+        function onProposalFinished(token, ok, error) {
+            if (!token || token !== root.pendingToken) return
+            root.pendingToken = ""
+            if (ok) root.manager.proposalSubmitted(root.pendingRun, root.kind)
+        }
+    }
+    readonly property string scope: teamMode ? "team" : proposal.scope || trace.scope || "session"
+    readonly property string scopeId: teamMode ? "team" : proposal.scope_id || trace.scope_id || fallbackScopeId()
     property string titleValue: proposal.title || proposal.name || ""
     property string contentValue: proposal.content || proposal.desc || proposal.description || ""
     spacing: 7
@@ -25,8 +38,6 @@ ColumnLayout {
     onProposalChanged: {
         titleValue = proposal.title || proposal.name || ""
         contentValue = proposal.content || proposal.desc || proposal.description || ""
-        scope = proposal.scope || trace.scope || "session"
-        scopeId = proposal.scope_id || trace.scope_id || fallbackScopeId()
         if (titleField) titleField.text = titleValue
         if (contentField) contentField.text = contentValue
     }
@@ -98,12 +109,32 @@ ColumnLayout {
                 }
                 ActionButton {
                     objectName: "databaseProposalDismiss"
+                    enabled: !root.pendingToken
                     text: I18n.t("忽略")
                     quiet: true
                     onClicked: if (root.manager && typeof root.manager.dismissProposal === "function") root.manager.dismissProposal(root.trace.run_id || root.trace.id || "", root.kind)
                 }
                 ActionButton {
+                    objectName: "databaseProposalSubmitTeam"
+                    visible: root.teamMember
+                    text: I18n.t("提交团队审核")
+                    enabled: !root.pendingToken && !!root.contentValue.trim() && (root.kind !== "rule" || !!String(root.titleValue).trim())
+                    onClicked: {
+                        const payload = Object.assign({}, root.proposal, {content: root.contentValue, scope: root.scope, scope_id: root.scopeId})
+                        if (root.kind === "rule") payload.title = root.titleValue
+                        if (backend?.team?.mode === "team") payload.logical_source_id = payload.logical_source_id || payload.source_id || root.trace.source_id
+                        if (root.kind === "description") {
+                            payload.table_name = payload.table_name || payload.table || ""
+                            payload.column_name = payload.kind === "table" ? "" : (payload.column_name || payload.column || "")
+                        }
+                        root.pendingRun = root.trace.run_id || root.trace.id || ""
+                        root.pendingToken = Date.now().toString() + Math.random().toString()
+                        backend.team.submitTeamProposal(root.kind, payload, root.pendingToken)
+                    }
+                }
+                ActionButton {
                     objectName: "databaseProposalAccept"
+                    visible: !root.teamMember
                     text: I18n.t("保存")
                     primary: true
                     enabled: root.manager.scopeWritable(root.scope) && !!root.contentValue.trim()
@@ -112,6 +143,7 @@ ColumnLayout {
                         if (!root.manager || typeof root.manager.acceptProposal !== "function") return
                         const payload = Object.assign({}, root.proposal, {content: root.contentValue})
                         if (root.kind === "rule") payload.title = root.titleValue
+                        if (backend?.team?.mode === "team") payload.logical_source_id = payload.logical_source_id || payload.source_id || root.trace.source_id
                         root.manager.acceptProposal(root.trace.run_id || root.trace.id || "", root.kind,
                                                     root.scope, root.scopeId, payload)
                     }

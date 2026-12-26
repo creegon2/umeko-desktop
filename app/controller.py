@@ -167,7 +167,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def localCapabilities(self):
         return self._local_capabilities
 
+    databaseChanged = Signal()
+
     @Property(QObject, constant=True)
+    def team(self):
+        return self._team
+
+    @Slot(str, result=bool)
+    def askTeamQuestion(self, question):
+        return bool(self._team_database and self._team_database.ask(question))
+
+    def _switch_database(self):
+        previous = self._team_database
+        self._team_database = None
+        if previous:
+            previous.close()
+            previous.deleteLater()
+        if self.team.mode == 'team' and self.team.connected and not self.team.mustChangePassword:
+            from .team_database import TeamDatabase
+            self._team_database = TeamDatabase(self, self.team.backend)
+        self._database.widget_changed()
+        self.databaseChanged.emit()
+
+    @Property(QObject, notify=databaseChanged)
     def database(self):
         """The session-scoped Database service owned by Controller.
 
@@ -175,7 +197,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         Cowork. This keeps the private data root stable for Windows Sandbox and
         lets ordinary chats use the same service without enabling Cowork.
         """
-        return self._database
+        return self._team_database or self._database
 
     @Property(QObject, constant=True)
     def voiceCloning(self):
@@ -568,7 +590,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # deny-read rule and existing installations. DatabaseManager derives
         # this path from Controller.store, never from a Cowork profile.
         from .database import DatabaseManager
+        from .team import TeamWorkspaceManager
+        self._team_database = None
         self._database = DatabaseManager(self)
+        self._team = TeamWorkspaceManager(self)
+        self._team.toast.connect(self.toast.emit)
+        self._team.workspaceChanged.connect(self._switch_database)
+        self._team.libraryChanged.connect(lambda: self._team_database and self._team_database.refresh_library())
         self._provider_plugins = ProviderPlugins(self)
         self._local_capabilities.connect_providers(self._provider_plugins)
         self.chatChanged.connect(self._provider_plugins.packageActivityChanged)
@@ -4560,6 +4588,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=bool)
     def send(self, text):
+        if getattr(self, "_team_database", None):
+            return self.askTeamQuestion(text)
         delivery = self.runningInputDelivery
         if delivery == "sendNow":
             return self._send(text, steering=True)
@@ -5293,6 +5323,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
         self._desktop_plugins.close()
+        if getattr(self, '_team', None):
+            self._team.close()
+        if getattr(self, '_team_database', None):
+            self._team_database.close()
         database = getattr(self, '_database', None)
         if database is not None and hasattr(database, 'close'):
             database.close()

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 PidPopup {
     id: root
     objectName: "databaseExampleDialog"
+    closePolicy: saveStatus.busy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     parent: Overlay.overlay
     anchors.centerIn: parent
     padding: 18
@@ -15,17 +16,8 @@ PidPopup {
     property string scopeId: "global"
     property var item: ({})
     property var sources: []
-    property string saveToken: ""
+    readonly property bool teamMember: scope === "team" && backend?.team?.mode === "team" && !backend?.team?.isAdmin
     readonly property var tables: tablesField.text.split(",").map(s => s.trim()).filter(Boolean)
-    Connections {
-        target: root.manager
-        ignoreUnknownSignals: true
-        function onExampleSaveFinished(token, ok) {
-            if (!token || token !== root.saveToken) return
-            root.saveToken = ""
-            if (ok) root.close()
-        }
-    }
     palette.base: Theme.bg
     palette.text: Theme.ink
     palette.button: Theme.surface
@@ -35,20 +27,20 @@ PidPopup {
     palette.highlightedText: Theme.bg
 
     function openFor(value, targetScope, targetId) {
-        saveToken = ""
         item = value || ({})
         scope = targetScope || "global"
         scopeId = targetId || "global"
-        sources = manager.sourcesFor(scope, scopeId)
+        sources = (scope === "personal" ? manager.sourcesFor("team", "team") : manager.sourcesFor(scope, scopeId))
         sourceField.currentIndex = 1 + sources.findIndex(s => s.source_id === item.logical_source_id)
         questionField.text = item.question || ""
         sqlField.text = item.sql || ""
         tablesField.text = (item.referenced_tables || []).join(", ")
         notesField.text = item.notes || ""
+        if (!sourceField.currentIndex && sources.length && backend?.team?.mode === "team") sourceField.currentIndex = 1
         open()
     }
     function save() {
-        if (!tables.length || saveToken || !questionField.text.trim() || !sqlField.text.trim()) return
+        if (!tables.length || saveStatus.busy || !questionField.text.trim() || !sqlField.text.trim()) return
         const payload = {id: item.id || null,
                          question: questionField.text.trim(), sql: sqlField.text.trim(),
                          referenced_tables: tables,
@@ -57,11 +49,20 @@ PidPopup {
                          enabled: item.enabled !== false,
                          logical_source_id: sources[sourceField.currentIndex - 1]?.source_id || null}
         if (item.id) payload.revision = item.revision
-        saveToken = Date.now().toString() + Math.random().toString()
-        manager.saveExample(scope, scopeId, payload, saveToken)
+        manager.saveExample(scope, scopeId, payload, saveStatus.begin())
+    }
+    function submitTeamProposal() {
+        const payload = {id: item.id || null, question: questionField.text.trim(), sql: sqlField.text.trim(),
+                         referenced_tables: tablesField.text.split(",").map(s => s.trim()).filter(Boolean),
+                         notes: notesField.text.trim(), verified_by_user: true,
+                         origin_run_id: item.origin_run_id || null, origin_frame_id: item.origin_frame_id || null,
+                         enabled: item.enabled !== false, logical_source_id: sources[sourceField.currentIndex - 1]?.source_id || null,
+                         scope, scope_id: scopeId}
+        if (typeof backend?.team?.submitTeamProposal === "function") backend.team.submitTeamProposal("example", payload, saveStatus.begin())
     }
 
     contentItem: Flickable {
+        enabled: !saveStatus.busy
         id: scroll
         clip: true
         contentWidth: width
@@ -88,11 +89,13 @@ PidPopup {
             TextField { id: tablesField; objectName: "databaseExampleTables"; Layout.fillWidth: true; placeholderText: I18n.t("多个表名请用逗号分隔") }
             Text { text: I18n.t("备注（可选）"); color: Theme.muted }
             TextField { id: notesField; objectName: "databaseExampleNotes"; Layout.fillWidth: true }
+            DatabaseSaveStatus { id: saveStatus; ownerPopup: root; objectName: "databaseExampleSaveStatus" }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); onClicked: root.close() }
-                ActionButton { objectName: "databaseExampleSave"; primary: true; text: I18n.t("保存范例"); enabled: !!questionField.text.trim() && !!sqlField.text.trim() && root.tables.length > 0 && !root.saveToken && !root.manager?.engineVersionMismatch; onClicked: root.save() }
+                ActionButton { objectName: "databaseExamplePropose"; visible: root.teamMember; text: I18n.t("提交团队审核"); enabled: root.tables.length > 0 && !saveStatus.busy && (backend?.team?.mode !== "team" || sourceField.currentIndex > 0 && !!tablesField.text.trim()) && !!questionField.text.trim() && !!sqlField.text.trim(); onClicked: root.submitTeamProposal() }
+                ActionButton { objectName: "databaseExampleSave"; visible: !root.teamMember; primary: true; text: I18n.t("保存范例"); enabled: root.tables.length > 0 && !saveStatus.busy && (backend?.team?.mode !== "team" || sourceField.currentIndex > 0 && !!tablesField.text.trim()) && !!questionField.text.trim() && !!sqlField.text.trim() && !root.manager?.engineVersionMismatch; onClicked: root.save() }
             }
         }
     }

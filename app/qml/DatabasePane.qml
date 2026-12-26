@@ -8,6 +8,9 @@ Item {
     id: root
     objectName: "databasePane"
     property var manager: backend.database
+    readonly property bool teamMode: backend?.team?.mode === "team"
+    readonly property bool teamAdmin: teamMode && !!backend?.team?.isAdmin
+    readonly property bool teamMember: teamMode && !teamAdmin
     property bool live: false
     property bool enabledForSession: manager?.sessionEnabled !== false
     readonly property bool supportsDocuments: !!manager?.supportsDocuments
@@ -15,10 +18,11 @@ Item {
     readonly property bool supportsSynonyms: !!manager?.supportsSynonyms
     readonly property bool supportsExamples: !!manager?.supportsExamples
     readonly property bool supportsSqliteSnapshot: !!manager?.supportsSqliteSnapshot && !manager?.engineVersionMismatch
-    readonly property bool phase2Writable: supportsDocuments && !manager?.engineVersionMismatch
+    readonly property bool phase2Writable: !teamMode && supportsDocuments && !manager?.engineVersionMismatch
     readonly property bool knowledgeWritable: supportsKnowledge && !manager?.engineVersionMismatch
     property string workspaceId: manager?.workspaceScopeId || ""
     property int tab: 0
+    readonly property bool teamQuestionBusy: !!manager?.activeAsk?.running
     signal closed()
     signal openSettingsRequested()
     signal previewDocument(var file)
@@ -31,6 +35,11 @@ Item {
         const hint = seconds >= 60 ? I18n.t("可先离开，稍后在查询记录中查看结果")
                    : seconds >= 15 ? I18n.t("查询仍在进行，请稍候") : ""
         return hint ? progress + "\n" + hint : progress
+    }
+    function askTeamQuestion() {
+        const question = teamQuestion.text.trim()
+        if (!question || typeof backend?.askTeamQuestion !== "function") return
+        if (backend.askTeamQuestion(question)) teamQuestion.clear()
     }
     Connections {
         target: root.manager
@@ -50,7 +59,7 @@ Item {
         id: filePicker; title: I18n.t(root.supportsSqliteSnapshot ? "选择 Excel、CSV 或 SQLite 文件" : "选择 Excel 或 CSV 文件"); fileMode: FileDialog.OpenFiles
         nameFilters: root.supportsSqliteSnapshot ? ["Excel/CSV/SQLite (*.xlsx *.xls *.csv *.sqlite *.sqlite3 *.db)", I18n.t("所有文件 (*)")] : ["Excel/CSV (*.xlsx *.xls *.csv)", I18n.t("所有文件 (*)")]
         property string targetScope: "session"; property string targetId: ""
-        onAccepted: { for (const file of selectedFiles) { if (manager && typeof manager.addSource === "function") manager.addSource(String(file), targetScope, targetId) } }
+        onAccepted: { if (root.teamMode) return; for (const file of selectedFiles) { if (manager && typeof manager.addSource === "function") manager.addSource(String(file), targetScope, targetId) } }
     }
     FileDialog {
         id: documentPicker
@@ -59,7 +68,7 @@ Item {
         nameFilters: [I18n.t("参考文档") + " (*.docx *.md *.txt *.pdf)"]
         onAccepted: {
             for (const file of selectedFiles)
-                root.manager.addDocument(String(file), filePicker.targetScope, filePicker.targetId)
+                if (!root.teamMode) root.manager.addDocument(String(file), filePicker.targetScope, filePicker.targetId)
         }
     }
     FileDialog {
@@ -68,7 +77,7 @@ Item {
         title: I18n.t(kind === "rules" ? "选择规则文件" : "选择字段说明文件")
         fileMode: FileDialog.OpenFile
         nameFilters: [title + (kind === "rules" ? " (*.json *.docx *.md *.txt *.pdf)" : " (*.csv *.docx *.md *.txt *.pdf)")]
-        onAccepted: root.manager.startKnowledgePreview(kind, filePicker.targetScope, filePicker.targetId, String(selectedFile))
+        onAccepted: if (!root.teamMode) root.manager.startKnowledgePreview(kind, filePicker.targetScope, filePicker.targetId, String(selectedFile))
     }
     DatabaseRuleDialog { id: ruleDialog; manager: root.manager }
     DatabaseSynonymDialog { id: synonymDialog; manager: root.manager }
@@ -77,14 +86,14 @@ Item {
     FloatingMenu {
         id: materialMenu
         objectName: "databasePaneMaterialMenu"
-        ContextAction { objectName: "databasePaneAddSpreadsheet"; text: I18n.t("添加数据表"); onTriggered: filePicker.open() }
-        ContextAction { objectName: "databasePaneAddSqlite"; text: I18n.t("添加本地 SQLite 数据库"); visible: root.supportsSqliteSnapshot; enabled: root.phase2Writable || root.supportsSqliteSnapshot; onTriggered: filePicker.open() }
-        ContextAction { objectName: "databasePaneAddDocument"; text: I18n.t("添加参考文档"); enabled: root.phase2Writable; onTriggered: documentPicker.open() }
+        ContextAction { objectName: "databasePaneAddSpreadsheet"; text: I18n.t("添加数据表"); visible: !root.teamMode; onTriggered: filePicker.open() }
+        ContextAction { objectName: "databasePaneAddSqlite"; text: I18n.t("添加本地 SQLite 数据库"); visible: !root.teamMode && root.supportsSqliteSnapshot; enabled: root.phase2Writable || root.supportsSqliteSnapshot; onTriggered: filePicker.open() }
+        ContextAction { objectName: "databasePaneAddDocument"; visible: !root.teamMode; text: I18n.t("添加参考文档"); enabled: root.phase2Writable; onTriggered: documentPicker.open() }
         ContextAction { objectName: "databasePaneNewRule"; text: I18n.t("新建业务规则"); enabled: root.knowledgeWritable; onTriggered: ruleDialog.openFor({}, filePicker.targetScope, filePicker.targetId) }
         ContextAction { objectName: "databasePaneNewSynonym"; text: I18n.t("新建同义词"); visible: root.supportsSynonyms; enabled: root.supportsSynonyms && root.knowledgeWritable; onTriggered: synonymDialog.openFor({}, filePicker.targetScope, filePicker.targetId) }
         ContextAction { objectName: "databasePaneNewExample"; text: I18n.t("新建问答范例"); visible: root.supportsExamples; enabled: root.supportsExamples && root.knowledgeWritable; onTriggered: exampleDialog.openFor({}, filePicker.targetScope, filePicker.targetId) }
-        ContextAction { objectName: "databasePaneImportRule"; text: I18n.t("导入业务规则"); enabled: root.manager.supportsKnowledgePreview && root.phase2Writable; onTriggered: { knowledgePicker.kind = "rules"; knowledgePicker.open() } }
-        ContextAction { objectName: "databasePaneImportDescription"; text: I18n.t("导入表字段说明"); enabled: root.manager.supportsKnowledgePreview && root.phase2Writable; onTriggered: { knowledgePicker.kind = "descriptions"; knowledgePicker.open() } }
+        ContextAction { objectName: "databasePaneImportRule"; visible: !root.teamMode; text: I18n.t("导入业务规则"); enabled: root.manager.supportsKnowledgePreview && root.phase2Writable; onTriggered: { knowledgePicker.kind = "rules"; knowledgePicker.open() } }
+        ContextAction { objectName: "databasePaneImportDescription"; visible: !root.teamMode; text: I18n.t("导入表字段说明"); enabled: root.manager.supportsKnowledgePreview && root.phase2Writable; onTriggered: { knowledgePicker.kind = "descriptions"; knowledgePicker.open() } }
     }
     function openMaterialMenu(button, scope, key) {
         filePicker.targetScope = scope
@@ -99,15 +108,32 @@ Item {
             RowLayout { anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 8
                 Text { text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                 Label {
+                    visible: root.teamMode
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: Math.min(210, root.width * 0.34)
+                    text: I18n.t("团队") + " · " + String(backend?.team?.teamName || "") + " · " + (backend?.team?.isAdmin ? I18n.t("管理员") : I18n.t("成员"))
+                    color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); padding: 5
+                    background: Rectangle { color: Theme.accentBg; radius: 8 }
+                }
+                Label {
                     text: Status.engineText(root.manager?.status, I18n)
                     color: manager?.status === "error" ? Theme.danger : Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); padding: 5
                     background: Rectangle { color: Theme.accentBg; radius: 8 }
                     HoverHandler { id: statusHover }
                     HoverTip { active: statusHover.hovered; text: manager?.status === "error" ? I18n.t("启动失败 · 查看原因") + (manager?.lastError ? "\n" + I18n.t(manager.lastError) : "") : manager?.status === "ready" ? I18n.t("已就绪 · 使用时自动启动") : parent.text }
                 }
-                Switch { objectName: "databasePaneSessionSwitch"; Accessible.name: I18n.t("在当前对话启用"); checked: root.enabledForSession; enabled: manager.sessionSupported && !UiSettings.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
+                Switch { visible: !root.teamMode; objectName: "databasePaneSessionSwitch"; Accessible.name: I18n.t("在当前对话启用"); checked: root.enabledForSession; enabled: manager.sessionSupported && !UiSettings.agent.safeMode; onToggled: root.manager.setSessionEnabled(checked) }
+                ActionButton {
+                    visible: root.teamMode
+                    glyph: "refresh"
+                    quiet: true
+                    hint: I18n.t("刷新")
+                    enabled: backend?.team?.syncStatus !== "syncing"
+                    onClicked: backend.team.refreshTeamState()
+                }
                 ActionButton { objectName: "databasePaneSettingsButton"; glyph: "settings"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("设置"); onClicked: root.openSettingsRequested() }
-                ActionButton { objectName: "closeDatabasePaneButton"; glyph: "x"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("关闭"); onClicked: root.closed() }
+                ActionButton { visible: !root.teamMode; objectName: "closeDatabasePaneButton"; glyph: "x"; quiet: true; Layout.preferredWidth: Theme.control(30); Layout.preferredHeight: Theme.control(30); hint: I18n.t("关闭"); onClicked: root.closed() }
             }
         }
         TabBar {
@@ -153,14 +179,63 @@ Item {
             color: Theme.danger
             wrapMode: Text.Wrap
         }
-        StackLayout { width: parent.width; height: Math.max(0, parent.height - headerRect.height - tabs.height - mismatch.height); currentIndex: root.tab
+        RowLayout {
+            id: teamQuestionBar
+            visible: root.teamMode && !clarificationArea.visible
+            width: parent.width
+            height: visible ? Theme.control(42) : 0
+            spacing: 8
+            LayoutMirroring.enabled: false
+            TextField {
+                id: teamQuestion
+                color: Theme.ink
+                placeholderTextColor: Theme.muted
+                background: Rectangle { color: Theme.surface; radius: 7; border.color: Theme.line }
+                objectName: "teamQuestionInput"
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                placeholderText: I18n.t("向团队数据库提问…")
+                enabled: !root.teamQuestionBusy && !!backend?.team?.connected
+                onAccepted: root.askTeamQuestion()
+            }
+            ActionButton {
+                id: teamAskButton
+                objectName: "teamAskButton"
+                text: root.teamQuestionBusy ? I18n.t("查询中…") : I18n.t("提问")
+                enabled: !root.teamQuestionBusy && !!backend?.team?.connected && !!teamQuestion.text.trim()
+                Layout.rightMargin: 12
+                onClicked: root.askTeamQuestion()
+            }
+
+        }
+        Flickable {
+            id: clarificationArea
+            visible: root.teamMode && !!clarificationLoader.item?.active
+            width: parent.width
+            height: visible ? Math.min(parent.height * 0.6, contentHeight) : 0
+            contentHeight: clarificationLoader.item?.implicitHeight || 0
+            clip: true
+            ScrollBar.vertical: ScrollBar {}
+            Loader {
+                id: clarificationLoader
+                active: root.teamMode
+                width: clarificationArea.width
+                sourceComponent: DatabaseClarificationCard {
+                    objectName: "teamClarification"
+                    payload: root.manager?.pendingClarification
+                    runId: payload?.run_id || ""
+                    enabled: !root.teamQuestionBusy
+                }
+            }
+        }
+        StackLayout { width: parent.width; height: Math.max(0, parent.height - headerRect.height - tabs.height - mismatch.height - teamQuestionBar.height - clarificationArea.height); currentIndex: root.tab
             DatabaseLibrary {
                 id: library
                 manager: root.manager
                 canEdit: root.enabledForSession
                 onPreviewRequested: file => root.previewDocument(file)
                 onAddRequested: (button, scope, key) => {
-                    if (root.supportsDocuments) root.openMaterialMenu(button, scope, key)
+                    if (root.teamMode || root.supportsDocuments) root.openMaterialMenu(button, scope, key)
                     else root.openSpreadsheet(scope, key)
                 }
             }
@@ -202,7 +277,7 @@ Item {
                     }
                     ActionButton {
                         objectName: "databaseClearHistory"
-                        visible: !root.manager?.activeAsk?.running
+                        visible: !root.teamMode && !root.manager?.activeAsk?.running
                         glyph: "trash"
                         text: I18n.t("清空记录")
                         quiet: true

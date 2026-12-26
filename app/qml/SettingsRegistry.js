@@ -7,6 +7,10 @@ var ITEMS = [
       keywords: "CUA Umeko CUA computer_use desktop control 电脑操作 桌面控制 本机应用 安装 组件 权限", tab: 16, target: "computerUseSettings" },
     { id: "database", title: "数据库（表格、文档与业务规则问答）", titleEn: "Database (Spreadsheets, Docs & Rules Q&A)", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "database 数据库 问数 表格 参考文档 业务规则 字段说明 docs documents rules docx pdf excel csv xlsx sql 数据源 全局数据源 项目数据源 本地数据引擎", tab: 15, target: "databaseSettings" },
+    { id: "team-workspace", title: "个人版与团队版", titleEn: "Personal & Team edition", category: "数据库", categoryEn: "Database",
+      keywords: "团队 team workspace 登录 login 服务器 server 成员 管理员 admin 工作空间", tab: 15, target: "teamWorkspaceSettings" },
+    { id: "team-admin", title: "团队管理台", titleEn: "Team admin console", category: "数据库", categoryEn: "Database",
+      keywords: "团队管理台 TeamAdminConsole team admin console 成员 分组 ACL 权限 审计 建议", tab: 15, target: "teamAdminConsole" },
     { id: "database-default", title: "新对话默认启用数据库", titleEn: "Enable Database by default in new chats", category: "数据库", categoryEn: "Database",
       keywords: "database 默认启用 新对话 widgets skill 表格 问数", tab: 15, target: "databaseDefaultSwitch" },
     { id: "database-sources", title: "打开对话资料库", titleEn: "Open library in chat", category: "数据库", categoryEn: "Database",
@@ -228,13 +232,14 @@ var ITEMS = [
       tab: 6, target: "aboutNativeFallbackCard" }
 ];
 
-function search(query, isEnglish) {
+function search(query, isEnglish, isAdmin) {
     var q = String(query || "").trim().toLowerCase();
     if (!q) return [];
     var tokens = q.split(/\s+/);
     var results = [];
     for (var i = 0; i < ITEMS.length; i++) {
         var item = ITEMS[i];
+        if (item.id === "team-admin" && !isAdmin) continue;
         var hay = (item.title + " " + item.titleEn + " " + item.category + " " + item.categoryEn + " " + item.keywords).toLowerCase();
         var matched = true;
         var score = 0;

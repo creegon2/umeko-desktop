@@ -592,12 +592,13 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
     diagnosisReady = Signal(str, str)
     _streamEvent = Signal(object, object, object)
 
-    def __init__(self, backend, database_backend: DatabaseBackend | None = None):
+    def __init__(self, backend, database_backend: DatabaseBackend | None = None, *, team=False):
         super().__init__(backend if isinstance(backend, QObject) else None)
         self.b = backend
         self.manager = backend.localCapabilities
         self.private_root = Path(backend.store.directory) / 'cowork' / 'data-private'
-        self.daemon = SharedDataDaemon(self.private_root / 'shared')
+        self._team = team
+        self.daemon = None if team else SharedDataDaemon(self.private_root / 'shared')
         self.backend = database_backend or PersonalBackend(self.daemon, lambda: self._disk)
         self._streams = {}
         self._cold_cache = (None, {})
@@ -609,7 +610,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self.changed.connect(self.pendingClarificationChanged.emit)
         self._completed.connect(self._finish)
         self._restarted.connect(self._restart)
-        self.daemon.on_restart = self._restarted.emit
+        if not team:
+            self.daemon.on_restart = self._restarted.emit
         self._rows = {}
         self._pending = set()
         self._build_grants = {}
@@ -623,9 +625,10 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self._last_error = ''
         self._installed = self.installed
         self._init_knowledge()
-        self._disk = self._engine_info()
-        self.daemon.on_health = self.changed.emit
-        if hasattr(self.manager, 'assetsChanged'):
+        if not team:
+            self._disk = self._engine_info()
+            self.daemon.on_health = self.changed.emit
+        if not team and hasattr(self.manager, 'assetsChanged'):
             self.manager.assetsChanged.connect(self._assets)
         self.timer = QTimer(self)
         self.timer.setInterval(1500)
@@ -647,11 +650,17 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self.changed.emit()
 
     def _submit(self, fn, done):
+        if self._closed:
+            return
+
         def complete(task):
+            if task.cancelled():
+                return
             error = task.exception()
             if not self._closed:
                 self._completed.emit(done, None if error else task.result(), error)
-        self.daemon.worker.submit(fn).add_done_callback(complete)
+        worker = self._worker if self._team else self.daemon.worker
+        worker.submit(fn).add_done_callback(complete)
 
     @Slot(object, object, object)
     def _finish(self, done, result, error):
@@ -725,6 +734,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Property(bool, notify=changed)
     def engineVersionMismatch(self):
+        if self._team:
+            return False
         health = self.daemon.health_info if self.daemon.live() else None
         if health is None:
             return False
@@ -804,8 +815,12 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self.changed.emit()
 
     @Property(bool, constant=True)
-    def supported(self):
+    def localSupported(self):
         return SUPPORTED
+
+    @Property(bool, constant=True)
+    def supported(self):
+        return self._team or self.localSupported
 
     @Property(bool, notify=installedChanged)
     def installed(self):
@@ -839,10 +854,12 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Property(bool, notify=changed)
     def sessionSupported(self):
-        return self._session_supported(self._current())
+        return self._team or self._session_supported(self._current())
 
     @Property(str, notify=changed)
     def unavailableReason(self):
+        if self._team:
+            return ""
         return self._unavailable_reason(self._current())
 
     def _unavailable_reason(self, record):
@@ -877,6 +894,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self.changed.emit()
 
     def enabled_for(self, record):
+        if self._team or getattr(getattr(self.b, '_team', None), 'mode', None) == 'team':
+            return False  # Local agent leases never cross the workspace boundary.
         if not self._session_supported(record):
             return False
         plugins = getattr(self.b, '_desktop_plugins', None)
@@ -892,7 +911,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Property(bool, notify=changed)
     def sessionEnabled(self):
-        return self.enabled_for(self._current())
+        return self._team or self.enabled_for(self._current())
 
     @Property(bool, notify=changed)
     def sessionExplicitlyEnabled(self):
@@ -906,6 +925,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Slot(bool)
     def setSessionEnabled(self, enabled):
+        if self._team:
+            return
         record = self._current()
         if not self._session_supported(record) or not self.installed:
             return
@@ -941,6 +962,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Property(str, notify=changed)
     def status(self):
+        if self._team:
+            return "running"
         if self._start_operations:
             return 'starting'
         if self.building:
@@ -957,11 +980,15 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Property(str, notify=changed)
     def workspaceScopeId(self):
+        if self._team:
+            return ""
         workspace = getattr(self._current(), 'workspace', '')
         return '' if self._remote_workspace(workspace) else self.scope_id(workspace)
 
     @Property('QVariantList', notify=changed)
     def projects(self):
+        if self._team:
+            return []
         active = getattr(self._current(), 'workspace', '') or self.b.store.default_workspace
         projects = {}
         for item in [dict(path=str(active)), *self.b.store.data.get('projects', [])]:
@@ -1540,6 +1567,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Slot(str, result='QVariantList')
     def traceRows(self, session_id):
+        if self._team:
+            return self._history_rows
         record = self._current()
         if not record:
             return []
@@ -1553,6 +1582,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Slot(result=bool)
     def clearHistory(self):
+        if self._team:
+            return False
         record = self._current()
         if not record:
             return False
@@ -1575,6 +1606,9 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Slot()
     def loadTraceRows(self):
+        if self._team:
+            self.traceRowsReady.emit(self.traceSession, self._history_rows)
+            return
         record = self._current()
         if not record:
             return
@@ -1644,6 +1678,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         elif not text.strip() or not pending.get('allow_custom'):
             return False
         record = self._current()
+        if self._team:
+            return self.ask(choice or text, run_id, choice)
         reply = dict(runId=run_id, choice=choice, text=text)
         record.database_choice = reply
         try:
@@ -1664,8 +1700,14 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             return
         record, sid = self._current(), self.sessionId
         self.end_run(record)
-        self._submit(lambda: self.backend.cancel_run(sid, run_id),
-                     lambda _, error: self.b.toast.emit(str(error)) if error else None)
+
+        def cancelled(snapshot, error):
+            if error:
+                self.b.toast.emit(str(error))
+            elif snapshot:
+                self._merge(record, [dict(snapshot, run_id=run_id)])
+
+        self._submit(lambda: self.backend.cancel_run(sid, run_id), cancelled)
         if getattr(record, 'database_turn_daemon', None):
             self.cleanup_documents(record)
 
@@ -1744,6 +1786,14 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         if self._closed or self._streams.get(record.key) is not stream:
             return
         kind, payload = event['type'], event.get('payload') or {}
+        if kind == 'access_revoked':
+            self.end_run(record)
+            if self._team:
+                if payload.get('status') == 401:
+                    self.b.team.expireSession()
+                else:
+                    self.b.team.revoke()
+            return
         if event.get('seq'):
             record.database_event_cursor = (stream.rid, event['seq'])
         if kind in ('stage.changed', 'run.started'):
@@ -1825,6 +1875,9 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
 
     @Slot(str, str)
     def exportFrame(self, run_id, frame_id):
+        if self._team:
+            self.download(run_id, frame_id)
+            return
         if not self.supportsFramePreview or not frame_id:
             return
         record, sid = self._current(), self.sessionId
@@ -1940,6 +1993,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self.changed.emit()
 
     def close(self):
+        if self._closed:
+            return
         self._closed = True
         for stream in self._streams.values():
             stream.stop()
@@ -1947,6 +2002,13 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self._elapsed.stop()
         self.timer.stop()
         self.renewal.stop()
+        if self._team:
+            self._worker.shutdown(wait=False, cancel_futures=True)
+            self._history_rows.clear()
+            self._knowledge_rows.clear()
+            self._rows.clear()
+            self.historyCleared.emit()
+            return
         self.close_previews()
         self.close_builds()
         for record in self._records():

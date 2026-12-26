@@ -28,8 +28,10 @@ Item {
     Component.onCompleted: if (customInput) customInput.text = root.customText
     Behavior on opacity { NumberAnimation { duration: 140 } }
 
+    readonly property bool personalBusy: !!backend && backend.team?.mode !== "team" &&
+                                         !!(backend.running || backend.loading || backend.kernelBusy)
     function submit() {
-        if (!root.runId || backend.running || backend.loading || backend.kernelBusy) return false
+        if (!root.runId || root.personalBusy) return false
         const text = root.customText.trim()
         if (!root.selectedChoice && (!root.allowCustom || !text)) return false
         let accepted = false
@@ -156,7 +158,7 @@ Item {
         y: cardScroller.height + 6
         width: parent.width
         spacing: 8
-        ActionButton { objectName: "databaseClarificationSubmit"; text: I18n.t("确认继续"); enabled: !(backend && (backend.running || backend.loading || backend.kernelBusy)) && (!!root.selectedChoice || (root.allowCustom && root.customText.trim().length > 0)); onClicked: root.submit() }
+        ActionButton { objectName: "databaseClarificationSubmit"; text: I18n.t("确认继续"); enabled: !root.personalBusy && (!!root.selectedChoice || (root.allowCustom && root.customText.trim().length > 0)); onClicked: root.submit() }
         ActionButton { objectName: "databaseClarificationCancel"; text: I18n.t("取消"); quiet: true; onClicked: root.cancel() }
     }
 }

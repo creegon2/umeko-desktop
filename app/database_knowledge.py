@@ -32,6 +32,7 @@ class KnowledgeOperations(QObject):
     knowledgePreviewChanged = Signal()
     savedQuestionsChanged = Signal()
     exampleSaveFinished = Signal(str, bool)
+    knowledgeSaveFinished = Signal(str, bool, str)
 
     def _init_knowledge(self):
         self._knowledge_rows = {}
@@ -435,7 +436,8 @@ class KnowledgeOperations(QObject):
         if payload is None and not uid:
             raise ValueError("数据库服务请求失败")
         key = self._knowledge_key(scope, scope_id, create=True)
-        workdir, workspace = self._knowledge_workspace()
+        if self.backend.local:
+            workdir, workspace = self._knowledge_workspace()
 
         def mutate():
             if payload is None:
@@ -467,12 +469,21 @@ class KnowledgeOperations(QObject):
         self._submit(work, done)
 
     @Slot(str, str, "QVariantMap")
-    def saveSynonym(self, scope, scope_id, payload):
+    @Slot(str, str, "QVariantMap", str)
+    def saveSynonym(self, scope, scope_id, payload, token=""):
+        def failed(error):
+            if token:
+                self.knowledgeSaveFinished.emit(token, False, str(error))
+            else:
+                self.b.toast.emit(str(error))
+
         try:
             self._knowledge_mutation(scope, scope_id, "synonyms", self._normalized_synonym(payload),
-                                     str((payload or {}).get("id") or ""))
+                                     str((payload or {}).get("id") or ""),
+                                     after=lambda _: self.knowledgeSaveFinished.emit(token, True, ""),
+                                     error_after=failed)
         except (ValueError, OSError, RuntimeError) as exc:
-            self.b.toast.emit(str(exc))
+            failed(exc)
 
     @Slot(str, str, str, "QVariantMap")
     def updateSynonym(self, scope, scope_id, uid, payload):
@@ -493,12 +504,17 @@ class KnowledgeOperations(QObject):
     def saveExample(self, scope, scope_id, payload, token=""):
         def failed(error):
             self.b.toast.emit(str(error))
+            self.knowledgeSaveFinished.emit(token, False, str(error))
             self.exampleSaveFinished.emit(token, False)
+
+        def saved(_):
+            self.knowledgeSaveFinished.emit(token, True, "")
+            self.exampleSaveFinished.emit(token, True)
 
         try:
             self._knowledge_mutation(scope, scope_id, "examples", self._normalized_example(payload),
                                      str((payload or {}).get("id") or ""),
-                                     after=lambda _: self.exampleSaveFinished.emit(token, True),
+                                     after=saved,
                                      error_after=failed)
         except (ValueError, OSError, RuntimeError) as exc:
             failed(exc)
@@ -520,10 +536,14 @@ class KnowledgeOperations(QObject):
     # ---- saved questions -------------------------------------------------
     @Slot(str, str, result="QVariantList")
     def listSavedQuestions(self, scope="global", scope_id="global"):
+        if getattr(self, "_team", False):
+            return []
         return self._saved_store().list(scope, scope_id)
 
     @Slot(str, str, "QVariantMap", result="QVariantMap")
     def saveQuestion(self, scope, scope_id, payload):
+        if getattr(self, "_team", False):
+            return {}
         if callable(getattr(self, "scopeWritable", None)) and not self.scopeWritable(scope):
             raise ValueError("当前资料范围为只读。")
         item = self._saved_store().save(scope, scope_id, payload)
@@ -533,6 +553,8 @@ class KnowledgeOperations(QObject):
 
     @Slot(str, str, str, result=bool)
     def deleteSavedQuestion(self, scope, scope_id, uid):
+        if getattr(self, "_team", False):
+            return False
         if callable(getattr(self, "scopeWritable", None)) and not self.scopeWritable(scope):
             raise ValueError("当前资料范围为只读。")
         deleted = self._saved_store().delete(scope, scope_id, uid)
@@ -556,6 +578,12 @@ class KnowledgeOperations(QObject):
         try:
             if kind not in ("document", "description", "rule") or (payload is None and not uid):
                 raise ValueError("数据库服务请求失败")
+            if getattr(self, "_team", False):
+                if kind == "document":
+                    raise ValueError("当前资料范围为只读。")
+                if uid and payload is not None:
+                    payload = dict(payload, id=uid)
+                return self._knowledge_mutation(scope, scope_id, kind + "s", payload, uid, after, error_after)
             method = "DELETE" if payload is None else "PUT" if uid else "POST"
             body = None
             if payload is not None:
@@ -617,6 +645,12 @@ class KnowledgeOperations(QObject):
     @Slot(str, str, str)
     def deleteDocument(self, doc_id, scope, scope_id):
         self.write_material(scope, scope_id, "document", doc_id, None)
+
+    @Slot(str, str, str, str, "QVariantMap", str)
+    def saveMaterial(self, scope, scope_id, kind, uid, payload, token):
+        self.write_material(scope, scope_id, kind, uid, payload or None,
+                            after=lambda _: self.knowledgeSaveFinished.emit(token, True, ""),
+                            error_after=lambda exc: self.knowledgeSaveFinished.emit(token, False, str(exc)))
 
     @Slot(str, str, "QVariantMap")
     def createRule(self, scope, scope_id, payload):
@@ -687,6 +721,8 @@ class KnowledgeOperations(QObject):
     @Slot(str, str, str, str, "QVariant")
     @Slot(str, str, str, str, "QVariant", bool)
     def startKnowledgePreview(self, kind, scope, scope_id, path, logicalSourceId=None, forceModelConversion=False):
+        if getattr(self, "_team", False):
+            return
         try:
             path = self._local_path(path)
             self._knowledge_preflight("rule-check", path, kind=kind)
@@ -926,6 +962,8 @@ class KnowledgeOperations(QObject):
             item["table_name"] = item.get("table_name") or item.get("table")
             item["column_name"] = "" if item.get("kind") == "table" else item.get("column_name") or item.get("column") or ""
             try:
+                if getattr(self, "_team", False):
+                    return self.write_material(scope, scope_id, kind, "", item, after=accepted)
                 body = {"items": [self._normalized_description(item)]}
                 key = self._knowledge_key(scope, scope_id, create=True)
                 self._start_admin_async(scope, key, "PUT", self._knowledge_path(scope, key, "descriptions"),
@@ -934,11 +972,22 @@ class KnowledgeOperations(QObject):
                 self.b.toast.emit(str(error))
 
     @Slot(str, str)
+    def proposalSubmitted(self, runId, kind):
+        if self._team:
+            self._set_proposal_state(self._current(), runId, kind, "submitted")
+
+    @Slot(str, str)
     def dismissProposal(self, runId, kind):
         self._set_proposal_state(self._current(), runId, kind, "dismissed")
 
     def _set_proposal_state(self, record, run_id, kind, state):
         if not record:
+            return
+        if getattr(self, "_team", False):
+            if record is self._current():
+                row = self._proposal_trace(run_id) or {}
+                states = {**(row.get("proposal_state") or {}), kind: state}
+                self._merge(record, [dict(run_id=run_id, proposal_state=states)])
             return
         rows = self._traces(self._trace_path(record))
         if not any(row.get("run_id") == run_id for row in rows):

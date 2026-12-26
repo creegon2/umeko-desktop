@@ -1,6 +1,8 @@
 """Database transport boundary. Event readers never occupy the admin worker."""
 import csv
 import json
+import os
+import socket
 import threading
 from http.client import HTTPConnection, HTTPException
 from itertools import islice
@@ -19,7 +21,7 @@ class DatabaseBackend(Protocol):
     def mutate(self, action, scope, key, value) -> dict: ...  # remote backends
     def active_run(self, sid, request_id) -> dict: ...
     def get_run(self, sid, rid) -> dict: ...
-    def subscribe_events(self, sid, rid, after) -> Iterator[dict]: ...
+    def subscribe_events(self, sid, rid, after, stream=None) -> Iterator[dict]: ...
     def resume_run(self, sid, rid, body) -> dict: ...
     def cancel_run(self, sid, rid) -> dict: ...
     def get_frame(self, sid, rid, fid, offset, limit) -> dict: ...
@@ -188,8 +190,11 @@ class DatabaseRunStream(threading.Thread):
         sock = sock or getattr(connection, 'sock', None)
         if sock is not None:
             try:
-                import socket
                 sock.shutdown(socket.SHUT_RDWR)
+                # On Windows a response file can keep recv blocked after shutdown
+                # until the peer closes. Release the underlying handle as well.
+                if os.name == 'nt' and isinstance(sock, socket.socket) and sock.fileno() >= 0:
+                    socket.close(sock.detach())
             except OSError:
                 pass
         connection.close()
@@ -220,13 +225,17 @@ class DatabaseRunStream(threading.Thread):
         return (snapshot.get('status') in ('failed', 'cancelled', 'suspended', 'resumed') or
                 snapshot.get('status') == 'done' and not snapshot.get('auxiliary_pending'))
 
+    def _revoked(self, status=None):
+        if not self.stopped.is_set():
+            self.publish(dict(type='access_revoked', run_id=self.rid, payload={'status': status}))
+
     def run(self):
         delay = 0.25
         while not self.stopped.is_set():
             try:
                 subscribe = self.backend.subscribe_events
-                if isinstance(self.backend, PersonalBackend):
-                    events = subscribe(self.sid, self.rid, self.after, self)
+                if isinstance(self.backend, PersonalBackend) or getattr(self.backend, "supports_stream_abort", False):
+                    events = subscribe(self.sid, self.rid, self.after, stream=self)
                 else:
                     events = subscribe(self.sid, self.rid, self.after)
                 for event in events:
@@ -248,9 +257,13 @@ class DatabaseRunStream(threading.Thread):
                         if resumed and resumed != self.rid:
                             return
             except PermissionError:
+                self._revoked()
                 return
             except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
                 if getattr(exc, 'status', None) in (401, 403):
+                    self._revoked(getattr(exc, 'status', None))
+                    return
+                if getattr(exc, 'status', None) == 404:
                     return
             if self.stopped.wait(delay):
                 return
@@ -263,6 +276,9 @@ class DatabaseRunStream(threading.Thread):
                     return
                 delay = 0.25
             except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
-                if isinstance(exc, PermissionError) or getattr(exc, 'status', None) in (401, 403, 404):
+                if isinstance(exc, PermissionError) or getattr(exc, 'status', None) in (401, 403):
+                    self._revoked(getattr(exc, 'status', None))
+                    return
+                if getattr(exc, 'status', None) == 404:
                     return
                 delay = min(5, delay * 2)

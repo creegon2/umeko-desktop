@@ -63,6 +63,7 @@ Item {
         })
     }
     function openDatabaseSettings() { if (tab !== 15) tabSelected(15) }
+    function openTeamAdminConsole() { if (tab !== 15) tabSelected(15); Qt.callLater(() => root.scrollToObjectName("teamAdminConsole", 0)) }
     function openTranscriptionSettings() {
         openMultimodalCategory("transcription")
     }
@@ -278,7 +279,7 @@ Item {
                 property var matches: []
                 property int activeIndex: 0
                 function updateMatches() {
-                    matches = SettingsRegistry.search(globalSearchField.text, backend.language === "en")
+                    matches = SettingsRegistry.search(globalSearchField.text, backend.language === "en", !!backend.team?.isAdmin)
                     activeIndex = 0
                     if (matches.length > 0 && globalSearchField.activeFocus) {
                         if (!searchPopup.opened) searchPopup.open()
@@ -873,7 +874,7 @@ Item {
 
                 Item {
                     width: parent.width
-                    height: databaseTabLoader.height
+                    height: databaseTabLoader.height + (teamAdminTabLoader.active ? teamAdminTabLoader.height + 16 : 0)
                     visible: root.tab === 15
                     Loader {
                         id: databaseTabLoader
@@ -881,6 +882,16 @@ Item {
                         active: root.tab === 15
                         source: active ? Qt.resolvedUrl("DatabaseSettings.qml") : ""
                         onLoaded: item.width = Qt.binding(() => databaseTabLoader.parent.width)
+                    }
+                    Loader {
+                        id: teamAdminTabLoader
+                        objectName: "teamAdminTabLoader"
+                        y: databaseTabLoader.height + 16
+                        width: parent.width
+                        active: root.tab === 15 && !!backend.team && backend.team.isAdmin
+                        visible: active
+                        source: Qt.resolvedUrl("TeamAdminConsole.qml")
+                        onLoaded: item.width = Qt.binding(() => teamAdminTabLoader.parent.width)
                     }
                 }
 

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 // Only prepare column choices for the spreadsheet explicitly opened in the sidebar.
 PidPopup {
     id: dialog
+    closePolicy: saveStatus.busy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(480, (parent?.width || 520) - 32)
@@ -17,11 +18,12 @@ PidPopup {
     property var fields: []
     readonly property var field: fields[selector.currentIndex]
     property string descriptionId
+    readonly property bool teamMember: scope === "team" && backend?.team?.mode === "team" && !backend?.team?.isAdmin
 
     function selectField() {
         if (!field) return
         const rows = manager.descriptionsFor(scope, scopeId, sourceId)
-        const row = rows.find(r => r.table_name === field.table && r.column_name === field.column)
+        const row = rows.find(r => r.table_name === field.table && (r.column_name || "") === field.column)
         descriptionId = row?.id || ""
         input.text = row?.content || ""
     }
@@ -29,7 +31,7 @@ PidPopup {
         sourceId = source.source_id
         const options = []
         for (const table of source.tables || []) {
-            const name = String(table.name || "").replace(/^main\./, "")
+            const name = typeof table === "string" ? table : String(table.name || "").replace(/^main\./, "")
             if (name) options.push({table: name, column: ""})
             for (const column of table.columns || []) {
                 if (name && column.name) options.push({table: name, column: column.name})
@@ -43,6 +45,7 @@ PidPopup {
     }
     onClosed: fields = []
     contentItem: ColumnLayout {
+        enabled: !saveStatus.busy
         spacing: 12
         Text {
             text: I18n.t("编辑字段说明")
@@ -79,6 +82,7 @@ PidPopup {
                 }
             }
         }
+        DatabaseSaveStatus { id: saveStatus; ownerPopup: dialog; objectName: "databaseFieldSaveStatus" }
         RowLayout {
             ActionButton {
                 objectName: "databaseDescriptionClear"
@@ -88,23 +92,36 @@ PidPopup {
                 quiet: true
                 text: I18n.t("清空说明")
                 onClicked: {
-                    dialog.manager.deleteDescription(dialog.scope, dialog.scopeId, dialog.descriptionId)
-                    dialog.close()
+                    dialog.manager.saveMaterial(dialog.scope, dialog.scopeId, "description", dialog.descriptionId, {}, saveStatus.begin())
                 }
             }
             Item { Layout.fillWidth: true }
             ActionButton { text: I18n.t("取消"); onClicked: dialog.close() }
             ActionButton {
+                objectName: "databaseDescriptionPropose"
+                visible: dialog.teamMember
+                text: I18n.t("提交团队审核")
+                enabled: !!dialog.field && !!input.text.trim()
+                onClicked: {
+                    if (typeof backend?.team?.submitTeamProposal === "function") backend.team.submitTeamProposal("description", {
+                        logical_source_id: dialog.sourceId, table_name: dialog.field.table,
+                        column_name: dialog.field.column, content: input.text.trim(), scope: dialog.scope, scope_id: dialog.scopeId
+                    }, saveStatus.begin())
+                }
+            }
+            ActionButton {
                 objectName: "databaseDescriptionSave"
                 primary: true
+                visible: !dialog.teamMember
                 text: I18n.t("保存说明")
                 enabled: dialog.writable && !!dialog.field && !!input.text.trim()
                 onClicked: {
-                    dialog.manager.putDescription(dialog.scope, dialog.scopeId, {
+                    const payload = {
                         logical_source_id: dialog.sourceId, table_name: dialog.field.table,
                         column_name: dialog.field.column, content: input.text.trim()
-                    })
-                    dialog.close()
+                    }
+                    if (backend?.team?.mode === "team") payload.id = dialog.descriptionId
+                    dialog.manager.saveMaterial(dialog.scope, dialog.scopeId, "description", payload.id || "", payload, saveStatus.begin())
                 }
             }
         }

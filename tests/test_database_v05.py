@@ -245,10 +245,14 @@ class ExperienceTests(unittest.TestCase):
         self.db._online = Mock(return_value=True)
         self.record.database_turn_daemon = self.db.daemon
         self.db._clarification(self.record, dict(status='suspended', run_id='r', clarification={'question': 'q'}))
-        self.db.backend.cancel_run = Mock()
+        self.db.backend.cancel_run = Mock(return_value=dict(run_id='r', status='cancelled'))
+        self.db._merge = Mock()
         self.db.daemon.cleanup_documents = Mock()
         self.db.cancelClarification('r')
         self.db.daemon.worker.submit(lambda: None).result(3)
+        from PySide6.QtCore import QCoreApplication
+        QCoreApplication.processEvents()
+        self.db._merge.assert_called_once_with(self.record, [dict(run_id='r', status='cancelled')])
         self.db.backend.cancel_run.assert_called_once_with(self.db.sessionId, 'r')
         self.db.daemon.cleanup_documents.assert_called_once_with(self.db.sessionId)
         self.assertFalse(self.db.pendingClarification)

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 PidPopup {
     id: root
     objectName: "databaseRuleDialog"
+    closePolicy: saveStatus.busy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     parent: Overlay.overlay
     anchors.centerIn: parent
     padding: 18
@@ -16,6 +17,7 @@ PidPopup {
     property var rule: ({})
     property var tables: []
     property string selectedId: ""
+    readonly property bool teamMember: scope === "team" && backend?.team?.mode === "team" && !backend?.team?.isAdmin
     palette.base: Theme.bg
     palette.text: Theme.ink
     palette.button: Theme.surface
@@ -28,9 +30,10 @@ PidPopup {
         scope = kind
         scopeId = key
         selectedId = selected
-        tables = manager.sourcesFor(kind, key).filter(t => t.state === "ready")
+        tables = (kind === "personal" ? manager.sourcesFor("team", "team") : manager.sourcesFor(kind, key)).filter(t => t.state === "ready")
         if (selected && !tables.some(t => t.source_id === selected))
             tables = tables.concat([{source_id: selected, name: selected}])
+        if (!selected && backend?.team?.mode === "team" && tables.length) selectedId = selected = tables[0].source_id
         target.currentIndex = 1 + tables.findIndex(t => t.source_id === selected)
     }
     function openFor(value, targetScope, targetId) {
@@ -44,7 +47,14 @@ PidPopup {
         scroll.contentY = 0
         open()
     }
+    function submitTeamProposal() {
+        const payload = {title: titleField.text.trim(), content: contentField.text.trim(),
+                         enabled: active.checked, logical_source_id: root.selectedId || null,
+                         rule_key: overrideField.text.trim() || null, scope: root.scope, scope_id: root.scopeId}
+        if (typeof backend?.team?.submitTeamProposal === "function") backend.team.submitTeamProposal("rule", payload, saveStatus.begin())
+    }
     contentItem: Flickable {
+        enabled: !saveStatus.busy
         id: scroll
         clip: true
         contentWidth: width
@@ -83,6 +93,7 @@ PidPopup {
             Picker {
                 plainText: true
                 id: scopeField
+                visible: backend?.team?.mode !== "team"
                 objectName: "databaseRuleScope"
                 Layout.fillWidth: true
                 enabled: !root.rule.id
@@ -105,23 +116,31 @@ PidPopup {
                 placeholderText: I18n.t("例如：east_region_sales")
             }
             CheckBox { id: active; text: I18n.t("启用这条规则"); palette.windowText: Theme.ink }
+            DatabaseSaveStatus { id: saveStatus; ownerPopup: root; objectName: "databaseRuleSaveStatus" }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 ActionButton { text: I18n.t("取消"); onClicked: root.close() }
                 ActionButton {
+                    objectName: "databaseRulePropose"
+                    visible: root.teamMember
+                    text: I18n.t("提交团队审核")
+                    enabled: (backend?.team?.mode !== "team" || !!root.selectedId) && !!titleField.text.trim() && !!contentField.text.trim()
+                    onClicked: root.submitTeamProposal()
+                }
+                ActionButton {
                     objectName: "databaseRuleSave"
                     primary: true
+                    visible: !root.teamMember
                     text: I18n.t("保存规则")
-                    enabled: !!titleField.text.trim() && !!contentField.text.trim() && !root.manager?.engineVersionMismatch
+                    enabled: (backend?.team?.mode !== "team" || !!root.selectedId) && !!titleField.text.trim() && !!contentField.text.trim() && !root.manager?.engineVersionMismatch
                              && (root.scope !== "project" || !!root.scopeId)
                     onClicked: {
                         const payload = {title: titleField.text.trim(), content: contentField.text.trim(),
                                          enabled: active.checked, logical_source_id: root.selectedId || null,
                                          rule_key: overrideField.text.trim() || null}
-                        if (root.rule.id) root.manager.updateRule(root.scope, root.scopeId, root.rule.id, payload)
-                        else root.manager.createRule(root.scope, root.scopeId, payload)
-                        root.close()
+                        root.manager.saveMaterial(root.scope, root.scopeId, "rule", root.rule.id || "",
+                                                  payload, saveStatus.begin())
                     }
                 }
             }

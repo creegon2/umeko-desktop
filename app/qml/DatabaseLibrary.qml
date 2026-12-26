@@ -7,6 +7,9 @@ Item {
     id: library
     required property var manager
     required property bool canEdit
+    readonly property bool teamMode: backend?.team?.mode === "team"
+    readonly property bool teamAdmin: teamMode && !!backend?.team?.isAdmin
+    readonly property bool teamMember: teamMode && !teamAdmin
     signal addRequested(var button, string scope, string key)
     signal previewRequested(var file)
     property var target: null
@@ -22,17 +25,23 @@ Item {
         Qt.callLater(library.resetLists)
     }
     function title(scope) {
-        return scope === "session" ? I18n.t("当前会话") : scope === "project" ? I18n.t("当前项目") : I18n.t("全局")
+        return scope === "session" ? I18n.t("当前会话") : scope === "project" ? I18n.t("当前项目")
+            : scope === "team" ? I18n.t("团队共享资料") : scope === "personal" ? I18n.t("个人覆盖") : I18n.t("全局")
     }
     function description(scope) {
         if (scope === "session") return I18n.t("仅在当前对话中使用，删除对话时自动清理")
         if (scope === "project") return I18n.t("同一项目下的对话共享，不同项目互不干扰")
+        if (scope === "team") return teamMember ? I18n.t("团队公共资料（成员只读，可提交团队审核）") : I18n.t("团队公共资料")
+        if (scope === "personal") return I18n.t("仅你可见的个人覆盖，不会改变团队公共规则")
         const extra = library.extraScopes.find(item => String(item.scope || item.id || "") === scope)
         if (extra) return I18n.t(extra.description || "由团队或外部数据库提供的共享资料范围")
         return I18n.t("所有启用数据库的本地对话通用")
     }
     function editable(section) {
         if (!canEdit || !section || (section.scope === "project" && !section.key)) return false
+        if (teamMode && section.scope !== "team" && section.scope !== "personal") return false
+        if (section.scope === "team") return teamAdmin && !!section.key
+        if (section.scope === "personal") return !!section.key
         if (typeof manager.scopeWritable === "function") return !!manager.scopeWritable(section.scope)
         return section.scope !== "project" || !!section.key
     }
@@ -69,6 +78,7 @@ Item {
         for (let i = 0; i < extraSections.count; ++i) extraSections.itemAt(i)?.scrollToTop()
     }
     function refresh() {
+        if (teamMode) { backend.team.refreshTeamState(); return }
         for (const [scope, key] of [["session", manager.sessionId], ["project", manager.workspaceScopeId], ["global", "global"]])
             if (key) manager.refreshSources(scope, key)
         for (const item of library.extraScopes) {
@@ -79,15 +89,19 @@ Item {
         reload()
     }
     function open(r) {
-        if (["synonym", "example"].includes(r.kind) && (!editable(r) || manager.engineVersionMismatch)) return
+        const teamProposal = teamMode && teamMember && r.scope === "team"
+        if (["synonym", "example"].includes(r.kind) && (!editable(r) && !teamProposal || manager.engineVersionMismatch)) return
         if (r.kind === "synonym") {
             synonymDialog.openFor(r.item, r.scope, r.key)
         } else if (r.kind === "example") {
             exampleDialog.openFor(r.item, r.scope, r.key)
+        } else if (library.teamMode && r.kind !== "rule") {
+            if (r.kind === "table") { target = r; actions.describe(r.item) }
+            return
         } else if (r.kind !== "rule") {
             const file = manager.previewSource(r.scope, r.key, r.kind, r.uid)
             if (file.path) previewRequested(file)
-        } else if (editable(r) && !manager.engineVersionMismatch) {
+        } else if ((editable(r) || teamProposal) && !manager.engineVersionMismatch) {
             target = r
             actions.edit(r.item)
         }
@@ -102,6 +116,10 @@ Item {
         const question = String(row?.question || row?.text || "").trim()
         if (!question) return
         manager.stageStarter(question, row.source_id || "", row.source_scope || row.scope || "project")
+        if (teamMode) {
+            if (typeof backend?.askTeamQuestion === "function") backend.askTeamQuestion(question)
+            return
+        }
         backend.send(question)
     }
     function deleteSavedQuestion(row) {
@@ -130,7 +148,7 @@ Item {
         readonly property string kind: library.target?.kind || ""
         ContextAction {
             objectName: "databaseRevealSource"
-            visible: menu.kind === "table" || menu.kind === "document"
+            visible: !library.teamMode && (menu.kind === "table" || menu.kind === "document")
             text: I18n.t("在文件管理器中打开")
             glyph: "folder"
             onTriggered: {
@@ -140,48 +158,48 @@ Item {
         }
         ContextAction {
             objectName: "databaseMenuRebuild"
-            visible: menu.kind === "table" && actions.writable
+            visible: !library.teamMode && menu.kind === "table" && actions.writable
             text: I18n.t("刷新重建")
             glyph: "refresh"
             onTriggered: actions.rebuild(library.target.item)
         }
         ContextAction {
             objectName: "databaseMenuDescription"
-            visible: menu.kind === "table" && actions.writable && library.manager.supportsKnowledge
+            visible: menu.kind === "table" && (actions.writable || (library.teamMember && library.target?.scope === "team")) && library.manager.supportsKnowledge
                      && library.target.item.state === "ready"
-                     && (library.target.item.tables || []).some(t => t.columns?.length)
+                     && (library.target.item.tables || []).some(t => library.teamMode ? !!t : t.columns?.length)
             text: I18n.t("编辑字段说明")
             glyph: "edit"
             onTriggered: actions.describe(library.target.item)
         }
         ContextAction {
             objectName: "databaseDocumentReplace"
-            visible: menu.kind === "document" && actions.writable
+            visible: !library.teamMode && menu.kind === "document" && actions.writable
             text: I18n.t("替换文档")
             onTriggered: actions.replace(library.target.item)
         }
         ContextAction {
-            visible: menu.kind === "rule" && actions.writable
+            visible: menu.kind === "rule" && (actions.writable || (library.teamMember && library.target?.scope === "team"))
             text: I18n.t("编辑规则")
             onTriggered: actions.edit(library.target.item)
         }
         ContextAction {
             objectName: "databaseMenuEditSynonym"
-            visible: menu.kind === "synonym" && actions.writable
+            visible: menu.kind === "synonym" && (actions.writable || (library.teamMember && library.target?.scope === "team"))
             text: I18n.t("编辑同义词")
             glyph: "edit"
             onTriggered: synonymDialog.openFor(library.target.item, library.target.scope, library.target.key)
         }
         ContextAction {
             objectName: "databaseMenuEditExample"
-            visible: menu.kind === "example" && actions.writable
+            visible: menu.kind === "example" && (actions.writable || (library.teamMember && library.target?.scope === "team"))
             text: I18n.t("编辑问答范例")
             glyph: "edit"
             onTriggered: exampleDialog.openFor(library.target.item, library.target.scope, library.target.key)
         }
         ContextAction {
             objectName: "databaseMenuDelete"
-            visible: actions.writable && menu.kind !== "synonym" && menu.kind !== "example"
+            visible: (!library.teamMode || menu.kind === "rule") && actions.writable && menu.kind !== "synonym" && menu.kind !== "example"
             destructive: true
             glyph: "trash"
             text: menu.kind === "table" ? I18n.t("删除数据源") : menu.kind === "document" ? I18n.t("删除文档") : I18n.t("删除")
@@ -306,9 +324,9 @@ Item {
             }
             HoverHandler { cursorShape: Qt.SplitVCursor }
         }
-        ScopePane { id: session; scope: "session"; key: library.manager.sessionId }
-        ScopePane { id: project; scope: "project"; key: library.manager.workspaceScopeId }
-        ScopePane { id: globalSection; scope: "global"; key: "global"; SplitView.fillHeight: !library.extraScopes.length }
+        ScopePane { id: session; visible: !library.teamMode; scope: "session"; key: library.manager.sessionId }
+        ScopePane { id: project; visible: !library.teamMode; scope: "project"; key: library.manager.workspaceScopeId }
+        ScopePane { id: globalSection; visible: !library.teamMode; scope: "global"; key: "global"; SplitView.fillHeight: !library.extraScopes.length }
         Repeater {
             id: extraSections
             model: library.extraScopes
@@ -318,7 +336,7 @@ Item {
                 Component.onCompleted: reload()
                 scope: String(modelData.scope || "")
                 key: String(modelData.scope_id || modelData.key || "")
-                labelOverride: String(modelData.title || modelData.name || scope)
+                labelOverride: I18n.t(String(modelData.title || modelData.name || scope))
                 SplitView.fillHeight: index === library.extraScopes.length - 1
             }
         }
@@ -334,7 +352,8 @@ Item {
         readonly property bool globalScope: scope === "global"
         readonly property string label: labelOverride || library.title(scope)
         readonly property string objectToken: ["session", "project", "global"].includes(scope)
-            ? scope : encodeURIComponent(scope) + "/" + encodeURIComponent(key)
+            ? scope : (scope === "team" && key === "team") || (scope === "personal" && key === "me")
+              ? scope : encodeURIComponent(scope) + "/" + encodeURIComponent(key)
         objectName: "databaseScope_" + objectToken
         clip: true
         // Compact until resized. Only the file rows scroll, keeping each drop target accessible.
@@ -383,14 +402,21 @@ Item {
                 font.pixelSize: Theme.font(11)
                 color: Theme.muted
             }
+            Text {
+                visible: section.scope === "team" && library.teamMember
+                text: "🔒 " + I18n.t("只读")
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(10)
+            }
             Item { Layout.fillWidth: true }
             ActionButton {
                 objectName: section.globalScope ? "databaseGlobalAddButton" : section.scope === "session" ? "databaseSessionAddButton" : section.scope === "project" ? "databaseProjectAddButton" : "databaseExtraAddButton_" + section.objectToken
                 Layout.preferredHeight: Theme.control(28)
-                text: I18n.t(library.manager.supportsDocuments ? "添加资料" : "添加表格")
+                text: library.teamMode ? (library.teamMember && section.scope === "team" ? I18n.t("提交团队审核") : I18n.t("新增知识")) : I18n.t(library.manager.supportsDocuments ? "添加资料" : "添加表格")
                 glyph: "plus"
                 quiet: true
-                enabled: library.editable(section)
+                enabled: library.editable(section) || (library.teamMember && section.scope === "team")
                 onClicked: library.addRequested(this, section.scope, section.key)
             }
         }
@@ -502,7 +528,7 @@ Item {
         DatabaseDropArea {
             id: drop
             objectName: section.globalScope ? "databaseLibraryGlobalDropArea" : section.scope === "session" ? "databaseSessionDropArea" : section.scope === "project" ? "databaseProjectDropArea" : "databaseExtraDropArea_" + section.objectToken
-            enabled: library.editable(section)
+            enabled: !library.teamMode && library.editable(section)
             anchors.fill: parent
             manager: library.manager
             scope: section.scope
