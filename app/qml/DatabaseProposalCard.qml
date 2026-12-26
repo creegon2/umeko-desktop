@@ -10,18 +10,30 @@ ColumnLayout {
     readonly property var proposal: (kind === "rule" ? trace.rule_proposal : trace.description_proposal) || ({})
     readonly property bool available: Object.keys(proposal).length > 0 && !trace.proposal_state?.[kind]
     property string scope: proposal.scope || trace.scope || "session"
-    property string scopeId: proposal.scope_id || trace.scope_id || ""
+    property string scopeId: proposal.scope_id || trace.scope_id || manager.workspaceScopeId || manager.sessionId || "global"
     property string titleValue: proposal.title || proposal.name || ""
     property string contentValue: proposal.content || proposal.desc || proposal.description || ""
     spacing: 7
     visible: available
     objectName: "databaseProposalCard"
 
+    function fallbackScopeId() {
+        if (scope === "project") return manager.workspaceScopeId || "global"
+        if (scope === "global") return "global"
+        return manager.sessionId || manager.workspaceScopeId || "global"
+    }
     onProposalChanged: {
         titleValue = proposal.title || proposal.name || ""
         contentValue = proposal.content || proposal.desc || proposal.description || ""
         scope = proposal.scope || trace.scope || "session"
-        scopeId = proposal.scope_id || trace.scope_id || ""
+        scopeId = proposal.scope_id || trace.scope_id || fallbackScopeId()
+        if (titleField) titleField.text = titleValue
+        if (contentField) contentField.text = contentValue
+    }
+
+    Component.onCompleted: {
+        titleField.text = root.titleValue
+        contentField.text = root.contentValue
     }
 
     Rectangle {
@@ -49,20 +61,32 @@ ColumnLayout {
                 objectName: "databaseProposalTitle"
                 Layout.fillWidth: true
                 visible: root.kind === "rule"
-                text: root.titleValue
                 placeholderText: I18n.t("规则名称")
                 onTextChanged: root.titleValue = text
+                palette.base: Theme.bg
+                palette.text: Theme.ink
+                palette.button: Theme.surface
+                palette.buttonText: Theme.ink
+                palette.placeholderText: Theme.muted
+                palette.highlight: Theme.accent
+                palette.highlightedText: Theme.bg
             }
             TextArea {
                 id: contentField
                 objectName: "databaseProposalContent"
                 Layout.fillWidth: true
-                text: root.contentValue
                 placeholderText: I18n.t("说明内容")
                 wrapMode: TextEdit.Wrap
                 selectByMouse: true
                 implicitHeight: Math.min(100, Math.max(48, contentHeight + 12))
                 onTextChanged: root.contentValue = text
+                palette.base: Theme.bg
+                palette.text: Theme.ink
+                palette.button: Theme.surface
+                palette.buttonText: Theme.ink
+                palette.placeholderText: Theme.muted
+                palette.highlight: Theme.accent
+                palette.highlightedText: Theme.bg
             }
             RowLayout {
                 Layout.fillWidth: true

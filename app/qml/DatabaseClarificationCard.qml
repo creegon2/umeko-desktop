@@ -18,17 +18,27 @@ Item {
     width: parent ? parent.width : 0
     visible: active
     opacity: active ? 1 : 0
-    implicitHeight: active ? cardRect.height : 0
-    onRunIdChanged: { selectedChoice = ""; customText = "" }
+    implicitHeight: active ? cardScroller.height : 0
+    onRunIdChanged: {
+        selectedChoice = ""
+        customText = ""
+        if (customInput) customInput.text = ""
+    }
+    Component.onCompleted: if (customInput) customInput.text = root.customText
     Behavior on opacity { NumberAnimation { duration: 140 } }
 
     function submit() {
-        if (!root.runId) return
+        if (!root.runId) return false
         const text = root.customText.trim()
-        if (!root.selectedChoice && root.allowCustom && !text) return
-        if (backend.database && typeof backend.database.submitClarification === "function") backend.database.submitClarification(root.runId, root.selectedChoice, text)
-        else if (backend && typeof backend.submitClarification === "function") backend.submitClarification(root.runId, root.selectedChoice, text)
+        if (!root.selectedChoice && (!root.allowCustom || !text)) return false
+        let accepted = false
+        if (backend.database && typeof backend.database.submitClarification === "function")
+            accepted = backend.database.submitClarification(root.runId, root.selectedChoice, text) === true
+        else if (backend && typeof backend.submitClarification === "function")
+            accepted = backend.submitClarification(root.runId, root.selectedChoice, text) === true
+        if (!accepted) return false
         root.submitted(root.runId, root.selectedChoice, text)
+        return true
     }
     function cancel() {
         if (root.runId) {
@@ -38,9 +48,18 @@ Item {
         root.cancelled(root.runId)
     }
 
+    Flickable {
+        id: cardScroller
+        width: root.width
+        height: Math.min(260, cardRect.height)
+        contentWidth: width
+        contentHeight: cardRect.height
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
     Rectangle {
         id: cardRect
-        width: root.width
+        width: cardScroller.width
         height: cardColumn.implicitHeight + 24
         radius: 12
         color: Theme.dark ? "#17261c" : "#f2f8f1"
@@ -81,13 +100,17 @@ Item {
                 width: parent.width; spacing: 5
                 Repeater {
                     model: root.options
-                    delegate: Rectangle {
+                    delegate: AbstractButton {
                         required property var modelData
                         required property int index
-                        width: parent.width; height: Math.max(42, optionText.implicitHeight + 16); radius: 8
-                        color: root.selectedChoice === (modelData.title || "") ? (Theme.dark ? "#2b5635" : "#dceedd") : (Theme.dark ? "#203126" : "#ffffff")
-                        border.color: root.selectedChoice === (modelData.title || "") ? Theme.accent : Theme.line
-                        Row {
+                        width: parent.width; height: Math.max(42, optionText.implicitHeight + 16)
+                        padding: 0
+                        background: Rectangle {
+                            radius: 8
+                            color: root.selectedChoice === (modelData.title || "") ? (Theme.dark ? "#2b5635" : "#dceedd") : (Theme.dark ? "#203126" : "#ffffff")
+                            border.color: root.selectedChoice === (modelData.title || "") ? Theme.accent : Theme.line
+                        }
+                        contentItem: Row {
                             anchors.fill: parent; anchors.margins: 8; spacing: 8
                             Rectangle {
                                 width: 20; height: 20; radius: 10; anchors.verticalCenter: parent.verticalCenter
@@ -97,12 +120,12 @@ Item {
                             }
                             Column {
                                 id: optionText; width: Math.max(0, parent.width - 28); spacing: 2
-                                Text { width: parent.width; text: modelData.title || ""; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold; wrapMode: Text.Wrap }
-                                Text { width: parent.width; text: modelData.description || ""; visible: text.length > 0; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap }
+                                Text { width: parent.width; text: modelData.title || ""; textFormat: Text.PlainText; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold; wrapMode: Text.Wrap }
+                                Text { width: parent.width; text: modelData.description || ""; textFormat: Text.PlainText; visible: text.length > 0; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap }
                             }
                         }
                         // The wire choice is the displayed option.title, never the A/B/C marker.
-                        TapHandler { onTapped: { root.customText = ""; root.selectedChoice = modelData.title || "" } }
+                        onClicked: { root.customText = ""; root.selectedChoice = modelData.title || ""; customInput.text = "" }
                         Accessible.role: Accessible.RadioButton; Accessible.name: (modelData.title || "") + (modelData.description ? " · " + modelData.description : "")
                     }
                 }
@@ -111,14 +134,16 @@ Item {
                 objectName: "databaseClarificationCustomInput"
                 visible: root.allowCustom; width: parent.width; implicitHeight: visible ? 52 : 0
                 placeholderText: I18n.t("也可以输入其他答案")
-                text: root.customText; wrapMode: TextArea.Wrap; onTextChanged: { root.customText = text; if (text.trim().length) root.selectedChoice = "" }
+                id: customInput
+                wrapMode: TextArea.Wrap; onTextChanged: { root.customText = text; if (text.trim().length) root.selectedChoice = "" }
                 background: Rectangle { radius: 7; color: Theme.surface; border.color: parent.activeFocus ? Theme.accent : Theme.line }
             }
             Row {
                 width: parent.width; spacing: 8
-                ActionButton { objectName: "databaseClarificationSubmit"; text: I18n.t("确认继续"); enabled: !!root.selectedChoice || (root.allowCustom && root.customText.trim().length > 0); onClicked: root.submit() }
+                ActionButton { objectName: "databaseClarificationSubmit"; text: I18n.t("确认继续"); enabled: !(backend && (backend.running || backend.loading || backend.kernelBusy)) && (!!root.selectedChoice || (root.allowCustom && root.customText.trim().length > 0)); onClicked: root.submit() }
                 ActionButton { objectName: "databaseClarificationCancel"; text: I18n.t("取消"); quiet: true; onClicked: root.cancel() }
-            }
+        }
+    }
         }
     }
 }

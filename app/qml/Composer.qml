@@ -25,8 +25,12 @@ Item {
     readonly property bool mixedDatabaseAttachments: databaseEnabled && databaseManager.supportsDocuments && hasDatabaseAttachment && hasOrdinaryDocumentAttachment
     readonly property int databaseVisibleCount: databaseManager && typeof databaseManager.readySourceCount === "number"
         ? databaseManager.readySourceCount : attachmentItems.filter(item => item && item.databaseUsage === "database").length
-    readonly property real databaseScopeHeight: databaseEnabled ? Theme.control(27) : 0
-    readonly property real databaseClassificationHeight: mixedDatabaseAttachments ? Theme.control(45) : 0
+    readonly property bool databaseScopeVisible: !launchMode && (databaseEnabled
+        || hasDatabaseAttachment || databaseVisibleCount > 0
+        || !!databaseManager?.activeAsk?.running)
+    readonly property real databaseScopeHeight: databaseScopeVisible ? Theme.control(27) : 0
+    readonly property real databaseClassificationHeight: mixedDatabaseAttachments
+        ? Math.max(Theme.control(45), classificationText.implicitHeight + 16) : 0
     readonly property real databaseChromeOffset: databaseScopeHeight + databaseClassificationHeight
     readonly property real clarificationOffset: clarificationVisible ? clarificationCard.implicitHeight + 8 : 0
     // Local files attached in a remote project are uploaded first; send waits.
@@ -139,8 +143,6 @@ Item {
         x: 0; y: root.queueOffset; width: parent.width
         payload: root.pendingClarification
         runId: root.pendingClarification ? (root.pendingClarification.run_id || root.pendingClarification.runId || "") : ""
-        onSubmitted: { if (root.databaseManager && typeof root.databaseManager.clearPendingClarification === "function") root.databaseManager.clearPendingClarification() }
-        onCancelled: { if (root.databaseManager && typeof root.databaseManager.clearPendingClarification === "function") root.databaseManager.clearPendingClarification() }
     }
     Rectangle { x: 0; y: root.queueOffset + root.clarificationOffset + 6; width: parent.width; height: parent.height - root.queueOffset - root.clarificationOffset; radius: 17; color: "#090f0a"; opacity: Theme.dark ? 0.1 : 0.035 }
     Rectangle {
@@ -151,7 +153,7 @@ Item {
             id: databaseScopePill
             objectName: "databaseScopeSummary"
             x: 16; y: 7; width: Math.min(parent.width - 32, scopeText.implicitWidth + 22); height: root.databaseScopeHeight
-            visible: root.databaseEnabled
+            visible: root.databaseScopeVisible
             radius: height / 2
             color: Theme.dark ? "#1f3825" : "#e8f4e8"
             border.color: Theme.dark ? "#3c6547" : "#c6dfc7"
@@ -171,7 +173,8 @@ Item {
             color: Theme.dark ? "#302b1b" : "#fff9e8"
             border.color: Theme.dark ? "#655331" : "#e7d69c"
             Text {
-                x: 10; y: 6; width: Math.max(0, parent.width - classifyButton.width - 28); height: parent.height - 12
+                id: classificationText
+                x: 10; y: 6; width: Math.max(0, parent.width - classifyButton.width - 28); height: implicitHeight
                 text: I18n.t("检测到表格和文档：文档当前为普通附件，点击可设为本次查询参考")
                 textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.ink
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); verticalAlignment: Text.AlignVCenter

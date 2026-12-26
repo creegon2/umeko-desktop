@@ -250,7 +250,7 @@ Item {
                     id: traceList
                     objectName: "databaseTraceList"
                     anchors.fill: parent
-                    anchors.topMargin: count > 0 ? traceToolbar.height : 0
+                    anchors.topMargin: traceToolbar.visible ? traceToolbar.height : 0
                     visible: !history.selected
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds

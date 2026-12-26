@@ -36,8 +36,9 @@ Column {
         && (!handingOff || pendingCalls.every(tool => command(tool.name)))
     readonly property string databaseProgressText: {
         if (!databaseProgressVisible) return ""
-        const stage = activeDatabaseAsk.stage_message || activeDatabaseAsk.stage || (I18n.language === "en" ? "Querying database" : "正在查询数据库")
-        return stage + " · " + Math.floor(databaseElapsedMs() / 1000) + "s"
+        const stage = activeDatabaseAsk.stage_message || databaseStageLabel(activeDatabaseAsk.stage)
+        const suffix = I18n.language === "en" ? "s" : " 秒"
+        return stage + " · " + Math.floor(databaseElapsedMs() / 1000) + suffix
     }
     readonly property string summary: [executionSummary(), preparation,
         describeBatch && actualTools.length > 1 ? batchPreview() : "", databaseProgressText].filter(Boolean).join(" · ")
@@ -45,6 +46,23 @@ Column {
     visible: tools.length > 0 || databaseProgressVisible
     function databaseElapsedMs() {
         return Number((root.activeDatabaseAsk || {}).elapsed_ms || 0)
+    }
+    function databaseStageLabel(value) {
+        const stage = String(value || "")
+        const labels = {
+            queued: I18n.language === "en" ? "Queued" : "排队中",
+            planning: I18n.language === "en" ? "Planning query" : "规划查询",
+            loading_schema: I18n.language === "en" ? "Loading schema" : "读取表结构",
+            retrieving_schema: I18n.language === "en" ? "Loading schema" : "读取表结构",
+            executing_sql: I18n.language === "en" ? "Executing query" : "执行查询",
+            validating: I18n.language === "en" ? "Validating result" : "校验结果",
+            synthesizing: I18n.language === "en" ? "Preparing answer" : "整理答案",
+            completed: I18n.language === "en" ? "Complete" : "已完成",
+            failed: I18n.language === "en" ? "Failed" : "失败"
+        }
+        if (Object.prototype.hasOwnProperty.call(labels, stage)) return labels[stage]
+        if (stage) return stage.replace(/_/g, " ")
+        return I18n.language === "en" ? "Querying database" : "正在查询数据库"
     }
     onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, actualTools.length)
     function command(name) { return name === "bash" || name === "powershell" }
