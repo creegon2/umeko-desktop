@@ -333,7 +333,8 @@ Item {
         readonly property bool receiving: drop.containsDrag
         readonly property bool globalScope: scope === "global"
         readonly property string label: labelOverride || library.title(scope)
-        readonly property string objectToken: String(scope + "_" + key).replace(/[^A-Za-z0-9_]/g, "_")
+        readonly property string objectToken: ["session", "project", "global"].includes(scope)
+            ? scope : encodeURIComponent(scope) + "/" + encodeURIComponent(key)
         objectName: "databaseScope_" + objectToken
         clip: true
         // Compact until resized. Only the file rows scroll, keeping each drop target accessible.
@@ -406,7 +407,7 @@ Item {
         }
         ListView {
             id: list
-            objectName: "databaseLibraryList_" + section.scope
+            objectName: "databaseLibraryList_" + section.objectToken
             anchors { top: header.bottom; bottom: parent.bottom; left: parent.left; right: parent.right }
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -425,7 +426,7 @@ Item {
                 readonly property string title: kind === "synonym" ? ((record.synonym || "") + " → " + (record.canonical || ""))
                     : kind === "example" ? (record.question || record.title || "")
                     : record.display_name || record.title || record.name || record.filename || record.path || row.uid || ""
-                objectName: "databaseLibrary_" + section.scope + "_" + kind + "_" + row.uid
+                objectName: "databaseLibrary_" + section.objectToken + "_" + kind + "_" + row.uid
                 width: list.width
                 implicitHeight: Math.max(Theme.control(28), contentItem.implicitHeight + 6)
                 leftPadding: 16
