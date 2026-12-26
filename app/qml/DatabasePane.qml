@@ -249,8 +249,10 @@ Item {
                 ListView {
                     id: traceList
                     objectName: "databaseTraceList"
-                    anchors.fill: parent
+                    anchors { top: parent.top; left: parent.left; right: parent.right }
                     anchors.topMargin: traceToolbar.visible ? traceToolbar.height : 0
+                    // Preserve the hidden list's viewport so opening detail cannot clamp contentY.
+                    height: parent.height - (count > 0 || traceToolbar.visible ? traceToolbar.height : 0)
                     visible: !history.selected
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
