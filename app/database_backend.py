@@ -27,7 +27,7 @@ class DatabaseBackend(Protocol):
     def list_history(self, sid, offset) -> dict: ...
     def list_knowledge(self, scope, key, kind) -> dict: ...
     def save_knowledge(self, scope, key, kind, body) -> dict: ...
-    def delete_knowledge(self, scope, key, kind, uid) -> dict: ...
+    def delete_knowledge(self, scope, key, kind, uid, revision=None) -> dict: ...
 
 
 def segment(value):
@@ -75,11 +75,25 @@ class PersonalBackend:
         return self.daemon.request('GET', run_path(sid, rid))
 
     def subscribe_events(self, sid, rid, after):
-        client = HTTPConnection('127.0.0.1', self.daemon.port, timeout=12)
+        endpoint = getattr(self.daemon, 'endpoint', None)
+        if callable(endpoint):
+            port, admin = endpoint()
+        else:
+            port, admin = self.daemon.port, self.daemon.admin
+            if port is None or admin is None:
+                raise RuntimeError('数据库服务未运行')
+        client = HTTPConnection('127.0.0.1', port, timeout=60)
+        stream = getattr(self, '_active_streams', {}).get((sid, rid))
+        if stream is not None:
+            stream._set_connection(client)
+        headers = {
+            'Authorization': 'Bearer ' + admin,
+            'Accept': 'text/event-stream',
+        }
+        if after > 0:
+            headers['Last-Event-ID'] = str(after)
         try:
-            client.request('GET', run_path(sid, rid) + f'/events?after={after}',
-                           headers={'Authorization': 'Bearer ' + self.daemon.admin,
-                                    'Accept': 'text/event-stream'})
+            client.request('GET', run_path(sid, rid) + f'/events?after={after}', headers=headers)
             response = client.getresponse()
             if response.status != 200:
                 if response.status in (401, 403):
@@ -94,6 +108,8 @@ class PersonalBackend:
                     data.clear()
         finally:
             client.close()
+            if stream is not None:
+                stream._clear_connection(client)
 
     def resume_run(self, sid, rid, body):
         return self.daemon.request('POST', run_path(sid, rid) + '/resume', body, timeout=120)
@@ -124,8 +140,11 @@ class PersonalBackend:
             return self.daemon.request('PUT', route + '/' + segment(body['id']), body)
         return self.daemon.request('POST', route, body)
 
-    def delete_knowledge(self, scope, key, kind, uid):
-        return self.daemon.request('DELETE', resource(scope, key, kind) + '/' + segment(uid))
+    def delete_knowledge(self, scope, key, kind, uid, revision=None):
+        path = resource(scope, key, kind) + '/' + segment(uid)
+        if revision is not None:
+            path += '?revision=' + segment(int(revision))
+        return self.daemon.request('DELETE', path)
 
 
 def csv_preview(row, limit):
@@ -149,13 +168,48 @@ class DatabaseRunStream(threading.Thread):
         self.backend, self.sid, self.rid = backend, sid, rid
         self.publish, self.after = publish, after
         self.stopped = threading.Event()
+        self._connection = None
+        self._connection_lock = threading.Lock()
+
+    def _set_connection(self, connection):
+        with self._connection_lock:
+            self._connection = connection
+
+    def _clear_connection(self, connection):
+        with self._connection_lock:
+            if self._connection is connection:
+                self._connection = None
+
+    def stop(self):
+        self.stopped.set()
+        with self._connection_lock:
+            connection = self._connection
+        if connection is not None:
+            sock = getattr(connection, 'sock', None)
+            if sock is not None:
+                try:
+                    import socket
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            connection.close()
 
     @staticmethod
     def finished(snapshot):
-        return (snapshot.get('status') in ('failed', 'cancelled', 'suspended') or
+        return (snapshot.get('status') in ('failed', 'cancelled', 'suspended', 'resumed') or
                 snapshot.get('status') == 'done' and not snapshot.get('auxiliary_pending'))
 
     def run(self):
+        streams = getattr(self.backend, '_active_streams', None)
+        if streams is None:
+            streams = self.backend._active_streams = {}
+        streams[(self.sid, self.rid)] = self
+        try:
+            self._run_loop()
+        finally:
+            streams.pop((self.sid, self.rid), None)
+
+    def _run_loop(self):
         delay = 0.25
         while not self.stopped.is_set():
             try:
@@ -170,6 +224,13 @@ class DatabaseRunStream(threading.Thread):
                     if event['type'] in ('run.failed', 'run.cancelled', 'clarification.required') or (
                             event['type'] in ('answer.ready', 'answer.updated') and self.finished(event['payload'])):
                         return
+                    if self.finished(event.get('payload') or {}):
+                        return
+                    if event.get('type') == 'snapshot':
+                        snapshot = event.get('payload') or {}
+                        resumed = snapshot.get('resumed_run_id')
+                        if resumed and resumed != self.rid:
+                            return
             except PermissionError:
                 return
             except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
@@ -181,9 +242,10 @@ class DatabaseRunStream(threading.Thread):
                 snapshot = self.backend.get_run(self.sid, self.rid)
                 self.after = max(self.after, snapshot['last_seq'])
                 self.publish(dict(type='snapshot', run_id=self.rid, seq=self.after, payload=snapshot))
-                if self.finished(snapshot):
+                resumed = snapshot.get('resumed_run_id')
+                if self.finished(snapshot) or resumed and resumed != self.rid:
                     return
             except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
                 if isinstance(exc, PermissionError) or getattr(exc, 'status', None) in (401, 403, 404):
                     return
-            delay = min(5, delay * 2)
+            delay = 0.25

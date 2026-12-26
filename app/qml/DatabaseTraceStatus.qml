@@ -6,7 +6,8 @@ Text {
     readonly property bool failed: ["failed", "error"].includes(status)
     readonly property bool cancelled: status === "cancelled"
     text: failed ? I18n.t("失败") : cancelled ? I18n.t("已取消")
-        : status === "running" ? I18n.t("运行中") : ["clarify", "clarification", "suspended"].includes(status) ? I18n.t("待澄清") : I18n.t("成功")
+        : status === "running" ? I18n.t("运行中") : status === "resumed" ? I18n.t("已继续")
+        : ["clarify", "clarification", "suspended"].includes(status) ? I18n.t("待澄清") : I18n.t("成功")
     color: failed ? Theme.danger : cancelled ? Theme.muted : Theme.accent
     font.family: Theme.fontFamily
     font.pixelSize: Theme.font(11)
