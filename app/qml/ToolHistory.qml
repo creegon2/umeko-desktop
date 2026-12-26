@@ -261,7 +261,7 @@ Column {
                 color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
             }
         }
-        Accessible.role: Accessible.Status; Accessible.name: root.databaseProgressText
+        Accessible.role: Accessible.StaticText; Accessible.name: root.databaseProgressText
     }
     Repeater {
         model: root.expanded || root.flat ? root.actualTools.length : 0
