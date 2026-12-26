@@ -531,11 +531,25 @@ fn inspect_table(path: &Path) -> Result<()> {
         .to_ascii_lowercase();
     if matches!(ext.as_str(), "sqlite" | "sqlite3" | "db") {
         let mut file = File::open(path)?;
-        if file.metadata()?.len() == 0 {
+        let len = file.metadata()?.len();
+        if len == 0 {
             bail!(EMPTY_TABLE)
         }
-        let mut header = [0; 16];
-        if file.read_exact(&mut header).is_err() || &header != b"SQLite format 3\0" {
+        // The SQLite database header is 100 bytes.  Reading only the magic
+        // prefix accepted truncated files and allowed malformed snapshots to
+        // reach the engine.  This preflight is read-only and validates the
+        // page-size field defined by the SQLite file format.
+        if len < 100 {
+            bail!("无法识别 SQLite 文件，请选择未加密的 SQLite 数据库。")
+        }
+        let mut header = [0u8; 100];
+        if file.read_exact(&mut header).is_err() || &header[..16] != b"SQLite format 3\0" {
+            bail!("无法识别 SQLite 文件，请选择未加密的 SQLite 数据库。")
+        }
+        let page_size = u16::from_be_bytes([header[16], header[17]]);
+        let valid_page_size = page_size == 1
+            || (page_size >= 512 && page_size <= 32768 && page_size.is_power_of_two());
+        if !valid_page_size {
             bail!("无法识别 SQLite 文件，请选择未加密的 SQLite 数据库。")
         }
         return Ok(());
@@ -1141,9 +1155,29 @@ mod tests {
                 fs::write(&path, invalid)?;
                 assert!(inspect_table(&path).is_err());
             }
-            fs::write(&path, b"SQLite format 3\0")?;
+            let mut valid = vec![0u8; 100];
+            valid[..16].copy_from_slice(b"SQLite format 3\0");
+            valid[16..18].copy_from_slice(&4096u16.to_be_bytes());
+            fs::write(&path, valid)?;
             inspect_table(&path)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_rejects_truncated_header_and_invalid_page_size() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("truncated.sqlite");
+        let mut truncated = vec![0u8; 16];
+        truncated.copy_from_slice(b"SQLite format 3\0");
+        fs::write(&path, truncated)?;
+        assert!(inspect_table(&path).is_err());
+
+        let mut invalid = vec![0u8; 100];
+        invalid[..16].copy_from_slice(b"SQLite format 3\0");
+        invalid[16..18].copy_from_slice(&1000u16.to_be_bytes());
+        fs::write(&path, invalid)?;
+        assert!(inspect_table(&path).is_err());
         Ok(())
     }
 

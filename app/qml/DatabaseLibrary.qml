@@ -27,6 +27,8 @@ Item {
     function description(scope) {
         if (scope === "session") return I18n.t("仅在当前对话中使用，删除对话时自动清理")
         if (scope === "project") return I18n.t("同一项目下的对话共享，不同项目互不干扰")
+        const extra = library.extraScopes.find(item => String(item.scope || item.id || "") === scope)
+        if (extra) return I18n.t(extra.description || "由团队或外部数据库提供的共享资料范围")
         return I18n.t("所有启用数据库的本地对话通用")
     }
     function editable(section) {
@@ -46,7 +48,9 @@ Item {
         savedQuestions = (projectId ? manager.listSavedQuestions("project", projectId) : [])
             .concat(manager.listSavedQuestions("global", "global"))
         const starters = []
-        for (const section of [session, project, globalSection]) {
+        const sections = [session, project, globalSection]
+        for (let i = 0; i < extraSections.count; ++i) sections.push(extraSections.itemAt(i))
+        for (const section of sections) {
             for (const row of section.rows) {
                 if (row.kind !== "table" || row.item.state !== "ready") continue
                 for (const question of row.item.starters || [])
@@ -61,10 +65,16 @@ Item {
         session.scrollToTop()
         project.scrollToTop()
         globalSection.scrollToTop()
+        for (let i = 0; i < extraSections.count; ++i) extraSections.itemAt(i)?.scrollToTop()
     }
     function refresh() {
         for (const [scope, key] of [["session", manager.sessionId], ["project", manager.workspaceScopeId], ["global", "global"]])
             if (key) manager.refreshSources(scope, key)
+        for (const item of library.extraScopes) {
+            const scope = String(item.scope || item.id || "")
+            const key = String(item.scope_id || item.key || item.id || "")
+            if (scope && key) manager.refreshSources(scope, key)
+        }
         reload()
     }
     function open(r) {
@@ -84,8 +94,8 @@ Item {
     function deleteKnowledge(row, kind) {
         const item = row?.item || ({})
         if (typeof manager.deleteKnowledge === "function") manager.deleteKnowledge(row.scope, row.key, kind, item.id)
-        else if (kind === "synonym" && typeof manager.deleteSynonym === "function") manager.deleteSynonym(row.scope, row.key, item.id)
-        else if (kind === "example" && typeof manager.deleteExample === "function") manager.deleteExample(row.scope, row.key, item.id)
+        else if (kind === "synonym" && typeof manager.deleteSynonym === "function") manager.deleteSynonym(row.scope, row.key, item.id, item.revision)
+        else if (kind === "example" && typeof manager.deleteExample === "function") manager.deleteExample(row.scope, row.key, item.id, item.revision)
     }
     function useSavedQuestion(row) {
         const question = String(row?.question || row?.text || "").trim()
@@ -297,7 +307,7 @@ Item {
         }
         ScopePane { id: session; scope: "session"; key: library.manager.sessionId }
         ScopePane { id: project; scope: "project"; key: library.manager.workspaceScopeId }
-        ScopePane { id: globalSection; scope: "global"; key: "global"; SplitView.fillHeight: true }
+        ScopePane { id: globalSection; scope: "global"; key: "global"; SplitView.fillHeight: !library.extraScopes.length }
         Repeater {
             id: extraSections
             model: library.extraScopes
@@ -322,7 +332,8 @@ Item {
         readonly property bool receiving: drop.containsDrag
         readonly property bool globalScope: scope === "global"
         readonly property string label: labelOverride || library.title(scope)
-        objectName: "databaseScope_" + scope
+        readonly property string objectToken: String(scope + "_" + key).replace(/[^A-Za-z0-9_]/g, "_")
+        objectName: "databaseScope_" + objectToken
         clip: true
         // Compact until resized. Only the file rows scroll, keeping each drop target accessible.
         implicitHeight: Math.min(split.height * 0.42, header.height + Math.max(2, rows.length) * Theme.control(28) + 4)
@@ -372,7 +383,7 @@ Item {
             }
             Item { Layout.fillWidth: true }
             ActionButton {
-                objectName: section.globalScope ? "databaseGlobalAddButton" : section.scope === "session" ? "databaseSessionAddButton" : "databaseProjectAddButton"
+                objectName: section.globalScope ? "databaseGlobalAddButton" : section.scope === "session" ? "databaseSessionAddButton" : section.scope === "project" ? "databaseProjectAddButton" : "databaseExtraAddButton_" + section.objectToken
                 Layout.preferredHeight: Theme.control(28)
                 text: I18n.t(library.manager.supportsDocuments ? "添加资料" : "添加表格")
                 glyph: "plus"
@@ -478,6 +489,7 @@ Item {
                     Text {
                         visible: entry.kind === "table" && (entry.record.state !== "ready" || !!entry.record.pending_rebuild)
                         text: entry.status
+                        textFormat: Text.PlainText
                         color: entry.record.state === "failed" ? Theme.danger : Theme.muted
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(10)
@@ -487,7 +499,7 @@ Item {
         }
         DatabaseDropArea {
             id: drop
-            objectName: section.globalScope ? "databaseLibraryGlobalDropArea" : section.scope === "session" ? "databaseSessionDropArea" : "databaseProjectDropArea"
+            objectName: section.globalScope ? "databaseLibraryGlobalDropArea" : section.scope === "session" ? "databaseSessionDropArea" : section.scope === "project" ? "databaseProjectDropArea" : "databaseExtraDropArea_" + section.objectToken
             enabled: library.editable(section)
             anchors.fill: parent
             manager: library.manager

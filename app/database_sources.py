@@ -46,6 +46,49 @@ class SourceOperations:
             self.b.private_server.data_grants.revoke(grant)
 
     def mutate(self, action, scope, scope_id, value, *, completion=None):
+        # Team/remote engines own the source lifecycle.  Do not try to start a
+        # dormant local daemon or run a local preflight for a remote scope.
+        if not self.backend.local:
+            self._writes += 1
+            self._start_begin()
+            epoch = self._daemon_epoch
+
+            def work_remote():
+                mutate = getattr(self.backend, 'mutate', None)
+                if not callable(mutate):
+                    raise RuntimeError('当前团队数据库不支持在桌面端管理数据源。')
+                return mutate(action, scope, scope_id, value)
+
+            def done_remote(result, error):
+                self._writes -= 1
+                if epoch != self._daemon_epoch:
+                    self._start_end()
+                    if completion:
+                        completion(None, RuntimeError('Database engine changed'))
+                    return
+                self._start_end(error if not self._online() else None)
+                if error:
+                    code = getattr(error, 'code', '')
+                    messages = {
+                        'source_in_use': '数据源正在被查询，请等待当前查询结束或停止后再删除。',
+                        'duplicate_source': '这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。',
+                        'corrupt_sqlite': 'SQLite 文件已损坏，请重新导出后再导入。',
+                        'empty_sqlite': 'SQLite 数据库中没有可导入的数据表。',
+                        'invalid_sqlite': '这不是有效的 SQLite 数据库文件。',
+                        'sqlite_snapshot_unavailable': '无法创建 SQLite 快照，请检查文件权限后重试。',
+                    }
+                    message = messages.get(code, str(error) or '数据库服务请求失败')
+                    self.b.toast.emit(message)
+                    if completion:
+                        completion(None, ValueError(message))
+                    return
+                self._refresh(scope, scope_id)
+                self.changed.emit()
+                if completion:
+                    completion(result, None)
+
+            self._submit(work_remote, done_remote)
+            return
         try:
             engine, weights = self._engine_paths()
             key = self._scope_key(scope, scope_id, create=True)
@@ -103,7 +146,7 @@ class SourceOperations:
                 if completion:
                     completion(None, RuntimeError("Database engine changed"))
                 return
-            self._start_end(error if not self.daemon.live() else None)
+            self._start_end(error if not self._online() else None)
             if error:
                 self._release_build(grant)
                 self.changed.emit()
@@ -111,6 +154,10 @@ class SourceOperations:
                 messages = {
                     'source_in_use': '数据源正在被查询，请等待当前查询结束或停止后再删除。',
                     'duplicate_source': '这个表格文件已存在于当前数据源列表中，无需重复添加；如需更新请使用「刷新重建」。',
+                    'corrupt_sqlite': 'SQLite 文件已损坏，请重新导出后再导入。',
+                    'empty_sqlite': 'SQLite 数据库中没有可导入的数据表。',
+                    'invalid_sqlite': '这不是有效的 SQLite 数据库文件。',
+                    'sqlite_snapshot_unavailable': '无法创建 SQLite 快照，请检查文件权限后重试。',
                 }
                 message = messages.get(code, '数据库服务请求失败')
                 self.b.toast.emit(message)

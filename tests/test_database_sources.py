@@ -38,6 +38,16 @@ class DatabaseSourceTests(unittest.TestCase):
         self.assertTrue(self.request.call_args.args[2]['path'].endswith('book one.xlsx'))
         self.assertEqual(self.request.call_args.kwargs['headers'], {})
 
+    def test_remote_source_mutation_uses_backend_without_waking_daemon(self):
+        remote = NS(local=False, extra_scopes=[],
+                    mutate=Mock(return_value={'source_id': 'team-source'}),
+                    list_sources=Mock(return_value=[]))
+        self.manager.backend = remote
+        self.manager.mutate('add', 'team', 'team', self.uri)
+        remote.mutate.assert_called_once_with('add', 'team', 'team', self.uri)
+        self.manager.daemon.ensure.assert_not_called()
+        self.request.assert_not_called()
+
     def test_rebuild_holds_lease_until_terminal_state(self):
         self.b._view.model, self.b._view.provider = 'm', 'p'
         self.manager.rebuildSource('s', 'global', 'global')
