@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QTextFrameFormat,
     QTextTable,
 )
+from PySide6.QtQml import QPyQmlParserStatus
 import shiboken6
 from .math_render import formula_key
 
@@ -115,7 +116,7 @@ def _is_inline_code_fragment(fragment, default_family_lower, fixed_family_lower)
     return False
 
 
-class TextSpacing(QObject):
+class TextSpacing(QPyQmlParserStatus):
     changed = Signal()
 
     def __init__(self, parent=None):
@@ -128,6 +129,16 @@ class TextSpacing(QObject):
         self._dark = False
         self._line_color = QColor("#d8dfe9")
         self._applying = False
+        self._initializing = False
+        self._applied = None
+
+    def classBegin(self):
+        self._initializing = True
+
+    def componentComplete(self):
+        self._initializing = False
+        if self._applied is None:
+            self._schedule()
 
     def get_document(self):
         return self._quick
@@ -135,17 +146,39 @@ class TextSpacing(QObject):
     def set_document(self, quick):
         if quick is self._quick:
             return
-        if self._document is not None and shiboken6.isValid(self._document):
-            self._document.contentsChange.disconnect(self._schedule)
+        if self._quick is not None and shiboken6.isValid(self._quick):
+            if hasattr(self._quick, "textDocumentChanged"):
+                self._quick.textDocumentChanged.disconnect(self._bind_document)
+            editor = self._quick.parent()
+            if hasattr(editor, "fontChanged"):
+                editor.fontChanged.disconnect(self._schedule)
         self._quick = quick
-        self._document = quick.textDocument() if quick else None
+        if quick is not None:
+            if hasattr(quick, "textDocumentChanged"):
+                quick.textDocumentChanged.connect(self._bind_document)
+            editor = quick.parent()
+            if hasattr(editor, "fontChanged"):
+                editor.fontChanged.connect(self._schedule)
+        self._bind_document()
+        self.changed.emit()
+
+    def _bind_document(self):
+        if self._document is not None and shiboken6.isValid(self._document):
+            self._document.contentsChange.disconnect(self._contents_change)
+        self._applied = None
+        self._document = self._quick.textDocument() if self._quick else None
         if self._document is not None:
             # TextEdit replaces its text on each streamed assignment, resetting
             # block formats. contentsChange runs before layout;
             # restore spacing here so no default-height layout reaches the view.
-            self._document.contentsChange.connect(self._schedule)
+            self._document.contentsChange.connect(self._contents_change)
         self._schedule()
-        self.changed.emit()
+
+    def _contents_change(self, *_args):
+        if not self._applying:
+            # A single edit can emit several changes with the same revision.
+            self._applied = None
+            self._apply()
 
     document = Property(QObject, get_document, set_document, notify=changed)
 
@@ -210,11 +243,16 @@ class TextSpacing(QObject):
 
     @Slot()
     def refresh(self):
-        self._schedule()
-
-    def _schedule(self, *args):
         if not self._applying:
             self._apply()
+
+    def _schedule(self, *args):
+        # QML binds the empty editor before its styling properties. Coalesce
+        # only those initial setters, never a text edit or an explicit refresh.
+        if self._initializing and (self._document is None or self._document.isEmpty()):
+            self._applied = None
+            return
+        self.refresh()
 
     def get_width(self):
         return self._width
@@ -229,12 +267,21 @@ class TextSpacing(QObject):
     width = Property(float, get_width, set_width, notify=changed)
 
     def _apply(self):
-        if self._document is None or not shiboken6.isValid(self._document):
+        doc = self._document
+        if doc is None or not shiboken6.isValid(doc):
             return
+        # Qt handles prose wrapping. Only formula sizing depends on the pane
+        # width, so documents containing formulas always take the full path.
+        style = (doc.defaultFont(), self._factor, self._fixed_line_height,
+                 self._inline_code, self._dark, self._line_color)
+        if self._applied == (doc.revision(), style):
+            return
+        self._applied = None
         self._applying = True
         try:
+            has_formula = False
             if self._fixed_line_height > 0.0:
-                cursor = QTextCursor(self._document)
+                cursor = QTextCursor(doc)
                 cursor.beginEditBlock()
                 cursor.select(QTextCursor.Document)
                 bf = QTextBlockFormat()
@@ -242,7 +289,10 @@ class TextSpacing(QObject):
                 cursor.mergeBlockFormat(bf)
                 cursor.endEditBlock()
             else:
-                apply_spacing(self._document, self._factor, self._width, self._inline_code, self._dark, self._line_color)
+                has_formula = apply_spacing(doc, self._factor, self._width, self._inline_code, self._dark, self._line_color)
+            if not has_formula and doc is self._document:
+                # Our own format edits can advance the revision.
+                self._applied = (doc.revision(), style)
         finally:
             self._applying = False
 
@@ -307,13 +357,14 @@ def _style_tables(document, edit_cursor, dark, line_color=None):
 
 
 def apply_spacing(document, factor, width=0.0, style_inline_code=False, dark=False, line_color=None):
+    """Apply paragraph styles and report whether formula layout is present."""
     block = document.begin()
     cursor = None
     default_font = document.defaultFont()
     # Lines with a formula image add the same leading as text lines
     # instead of scaling their taller height, like CSS line-height,
     # which applies to the text and not to inline images.
-    leading = (factor - 1) * QFontMetricsF(default_font).lineSpacing()
+    leading = None
     default_family_lower = default_font.family().lower()
     fixed_family_lower = _system_fixed_family() if style_inline_code else ""
     base_px = default_font.pixelSize()
@@ -331,6 +382,8 @@ def apply_spacing(document, factor, width=0.0, style_inline_code=False, dark=Fal
         style = block.blockFormat()
         block_changed = False
         formulas = formula_layout(block)
+        if formulas and leading is None:
+            leading = (factor - 1) * QFontMetricsF(default_font).lineSpacing()
         kind, height = ((QTextBlockFormat.LineDistanceHeight.value, leading) if formulas
                         else (QTextBlockFormat.ProportionalHeight.value, factor * 100))
         # A display formula paragraph is centred, as in MathJax and KaTeX.
@@ -414,6 +467,7 @@ def apply_spacing(document, factor, width=0.0, style_inline_code=False, dark=Fal
 
     if cursor is not None:
         cursor.endEditBlock()
+    return leading is not None
 
 
 def _style_block_inline_code(edit_cursor, block, heading_level, default_family_lower, fixed_family_lower, code_px):
