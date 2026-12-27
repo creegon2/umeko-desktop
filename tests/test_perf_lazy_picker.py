@@ -27,6 +27,7 @@ class LazyPopupTests(unittest.TestCase):
                 env=env, capture_output=True, text=True, timeout=90, creationflags=HIDDEN)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn('.qml:', result.stderr)
+            self.assertNotIn('items in the process of being created at engine destruction', result.stderr)
 
 
 def exercise(base):
@@ -69,9 +70,9 @@ def exercise(base):
         assert not window.property('mediaOverlayActive')
         assert all(find(name) is None for name in ('workspacePicker', 'imagePreview', 'videoPreview'))
 
-        window.startChat()
+        QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
         picker = find('workspacePicker')
-        assert picker.property('newConversation')
+        assert picker and picker.property('visible') and picker.property('newConversation')
         wait(lambda: find('localPathInput').hasActiveFocus(), 'initial picker focus')
         escape(picker)
         assert backend.saveDesktopSettings('{"remoteWorkspaceEnabled":true}')
@@ -130,6 +131,9 @@ def exercise(base):
         window.prepareMediaPreview('video')
         wait(lambda: find('videoPreview') is not None, 'video hover')
         assert not window.property('mediaOverlayActive') and not find('studyVideoPlayer')
+        # Include the idle settings preload even on fast machines.
+        window.setProperty('settingsPreload', True)
+        wait(lambda: find('settingsPage') is not None, 'settings preload')
         window.openConversationSearch()
         wait(lambda: window.property('searchVisible'), 'search opened')
         QTest.keyClick(window, Qt.Key_Escape)

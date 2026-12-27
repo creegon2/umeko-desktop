@@ -15,6 +15,8 @@ Column {
     readonly property bool chatAccounts: !onlyProviderId && !generationKind
     readonly property bool compactAccounts: chatAccounts && manager.chatAccountCount > 4
     property var displayedPackages: []
+    readonly property var chatBundles: importDialog.visible
+        ? manager.availableBundles.filter(bundle => !(bundle.generationCapabilities || []).length) : []
     readonly property var busyPackages: visible && !onlyProviderId ? manager.busyPackages : []
     property bool packagesDirty: true
     property bool openedOnce: false

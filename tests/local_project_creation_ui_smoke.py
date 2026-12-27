@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import QObject, Qt, QMetaObject, Q_ARG, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QMetaObject, Q_ARG, QUrl
 from PySide6.QtTest import QSignalSpy, QTest
 from main import create_application
 
@@ -292,6 +292,8 @@ def test(screenshots=None):
         finally:
             window.hide()
             backend.close()
+            engine.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             app.quit()
 
 

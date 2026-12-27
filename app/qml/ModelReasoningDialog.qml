@@ -305,7 +305,10 @@ Popup {
                                 selectByMouse: true; validator: count.validator; inputMethodHints: Qt.ImhDigitsOnly
                                 selectionColor: Theme.accent; selectedTextColor: Theme.buttonText
                             }
+                            // Explicit ids keep Qt from deferring the two indicators
+                            // and leaving their creation unfinished at engine shutdown.
                             down.indicator: ActionButton {
+                                id: decreaseButton
                                 objectName: root.objectName + "_decrease"
                                 x: 1; y: 1; width: Theme.control(34); height: count.height - 2
                                 glyph: "minus"; quiet: true; enabled: count.value > count.from
@@ -313,6 +316,7 @@ Popup {
                                 onClicked: { count.decrease(); root.resize(count.value) }
                             }
                             up.indicator: ActionButton {
+                                id: increaseButton
                                 objectName: root.objectName + "_increase"
                                 x: count.width - width - 1; y: 1; width: Theme.control(34); height: count.height - 2
                                 glyph: "plus"; quiet: true; enabled: count.value < count.to
