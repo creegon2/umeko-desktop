@@ -236,8 +236,13 @@ class TextLinks(QObject):
         if generation == self._generation and self._document is not None and shiboken6.isValid(self._document) and self._enabled and self._active:
             self._applying = True
             try:
-                links, cursor = {}, QTextCursor(self._document)
-                cursor.beginEditBlock()
+                # Even an empty edit block advances the revision and triggers
+                # TextEdit.textChanged on a retained page. Still mark the scan
+                # complete so reactivating the page won't scan it again.
+                links = {}
+                if spans:
+                    cursor = QTextCursor(self._document)
+                    cursor.beginEditBlock()
                 for start, end, info in spans:
                     style = QTextCharFormat()
                     if info:
@@ -252,7 +257,8 @@ class TextLinks(QObject):
                     cursor.mergeCharFormat(style)
                 self._links = links
                 self._applied_generation = generation
-                cursor.endEditBlock()
+                if spans:
+                    cursor.endEditBlock()
             finally:
                 self._applying = False
         self.changed.emit()

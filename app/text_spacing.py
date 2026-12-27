@@ -141,9 +141,11 @@ class TextSpacing(QPyQmlParserStatus):
             self._schedule()
 
     def get_document(self):
-        return self._quick
+        return self._quick if shiboken6.isValid(self._quick) else None
 
     def set_document(self, quick):
+        if quick is not None and not shiboken6.isValid(quick):
+            quick = None
         if quick is self._quick:
             return
         if self._quick is not None and shiboken6.isValid(self._quick):
@@ -166,8 +168,9 @@ class TextSpacing(QPyQmlParserStatus):
         if self._document is not None and shiboken6.isValid(self._document):
             self._document.contentsChange.disconnect(self._contents_change)
         self._applied = None
-        self._document = self._quick.textDocument() if self._quick else None
-        if self._document is not None:
+        quick = self.get_document()
+        self._document = quick.textDocument() if quick is not None else None
+        if self._document is not None and shiboken6.isValid(self._document):
             # TextEdit replaces its text on each streamed assignment, resetting
             # block formats. contentsChange runs before layout;
             # restore spacing here so no default-height layout reaches the view.
@@ -249,7 +252,8 @@ class TextSpacing(QPyQmlParserStatus):
     def _schedule(self, *args):
         # QML binds the empty editor before its styling properties. Coalesce
         # only those initial setters, never a text edit or an explicit refresh.
-        if self._initializing and (self._document is None or self._document.isEmpty()):
+        if self._initializing and (self._document is None or not shiboken6.isValid(self._document)
+                                   or self._document.isEmpty()):
             self._applied = None
             return
         self.refresh()
@@ -290,18 +294,23 @@ class TextSpacing(QPyQmlParserStatus):
                 cursor.endEditBlock()
             else:
                 has_formula = apply_spacing(doc, self._factor, self._width, self._inline_code, self._dark, self._line_color)
-            if not has_formula and doc is self._document:
+            if not has_formula and doc is self._document and shiboken6.isValid(doc):
                 # Our own format edits can advance the revision.
                 self._applied = (doc.revision(), style)
         finally:
             self._applying = False
+        if doc is not self._document:
+            # A synchronous contentsChanged handler rebound the editor while
+            # refresh() was suppressed by the edit block.
+            self._schedule()
 
 
 def _style_tables(document, edit_cursor, dark, line_color=None):
     border_color = QColor(line_color) if line_color is not None and QColor(line_color).isValid() else (
         QColor("#363d39") if dark else QColor("#d8dfe9")
     )
-    theme_tag = f"{'dark' if dark else 'light'}:{border_color.name()}"
+    color_name = border_color.name(QColor.HexArgb) if border_color.alpha() != 255 else border_color.name()
+    theme_tag = f"{'dark' if dark else 'light'}:{color_name}"
     for frame in document.rootFrame().childFrames():
         if not isinstance(frame, QTextTable):
             continue
