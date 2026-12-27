@@ -14,6 +14,20 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILTIN_ORDER = ['study', 'office', 'papers', 'ocr', 'knowledge', 'media', 'data', 'briefing']
 
 
+class CoworkBadgeTests(unittest.TestCase):
+    def test_experimental_badges_stay_on_other_features(self):
+        qml = ROOT / 'app' / 'qml'
+        main = (qml / 'Main.qml').read_text(encoding='utf-8')
+        button = main.split('id: coworkButton;', 1)[1].split('id: settingsButton;', 1)[0]
+        self.assertNotIn('ExperimentalBadge', button)
+        self.assertNotIn('实验版', button)
+        for filename, title in [('ContextUsage.qml', '异步自动压缩'),
+                                ('DesktopSettings.qml', '外部 Pi 运行时')]:
+            with self.subTest(feature=title):
+                source = (qml / filename).read_text(encoding='utf-8')
+                self.assertRegex(source, rf'I18n\.t\("{title}"\)[^}}]*}}\s*ExperimentalBadge\s*{{')
+
+
 class CoworkSidebarTests(unittest.TestCase):
     def setUp(self):
         self._temporary = tempfile.TemporaryDirectory(prefix='umeko-cowork-sidebar-')

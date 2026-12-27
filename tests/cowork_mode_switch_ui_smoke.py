@@ -102,6 +102,12 @@ def run(output):
             wait(lambda: label.property("text") == text and label.isVisible(), text)
             assert button.property("text") == text and button.property("hint") == text
             assert not label.property("truncated")
+            # Also catch unnamed badges and empty spacer items.
+            content = label.parentItem()
+            assert content.childItems() == [glyph, label]
+            assert abs(content.width() - label.x() - label.width() - 10) < 0.5
+            assert label.property("contentWidth") <= label.width() + 1
+            assert label.property("lineCount") == 1
             outer = button.mapRectToScene(button.boundingRect())
             words = label.mapRectToScene(label.boundingRect())
             assert outer.contains(words), (outer, words)
@@ -161,10 +167,10 @@ def run(output):
             assert item("newChatButton").property("glyph") == "plus"
             width(200)
             incoming("协同办公")
-            assert label.property("lineCount") == 1, (label.width(), label.property("contentWidth"), label.parentItem().parentItem().width())
             capture("238-zh-narrow-cowork.png")
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "返回 Umeko", "narrow enter")
+            incoming("返回 Umeko")
             assert backend._view is study_view, "Cowork discarded the previous Study Buddy draft"
             assert_workspace_layout(True)
             backend.cowork.showOverview()
@@ -174,15 +180,16 @@ def run(output):
             wait(lambda: not backend.cowork.active and backend._view is encoding, "narrow return")
             backend.setLanguage("en")
             incoming("Cowork")
-            assert label.property("lineCount") == 1
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "Back to Umeko", "English enter")
+            incoming("Back to Umeko")
             assert item("newChatButton").property("text") == "Workspace"
             check_cards()
             assert not backend.cowork.activeRole, "Explicit Cowork home was not restored"
             assert button.property("hint") == label.property("text")
             click()
             wait(lambda: not backend.cowork.active and backend._view is encoding, "English return")
+            incoming("Cowork")
             assert backend.saveDesktopSettings('{"coworkEnabled":false}')
             wait(lambda: not button.isVisible(), "disabled again")
             assert settings.isVisible()
