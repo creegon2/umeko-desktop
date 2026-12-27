@@ -139,9 +139,9 @@ class WorkdirAcceptance:
         expected_platform = self.spec['platform']
         bootstrap_timeout = float(self.spec.get('bootstrapTimeout', 300))
 
+        self.engine.rootObjects()[0].openWorkspacePicker('remote')
         picker = self._find_qml('workspacePicker')
         assert picker is not None, 'WorkspacePicker not found in Main.qml'
-        picker.openPicker('remote')
         self.wait(lambda: any(h.get('alias') == host for h in self.backend.sshConfigHosts)
                   or any(row.get('host') == host for row in self.backend.remoteEnvironments),
                   20, 'remote host appears in the picker')
@@ -362,10 +362,10 @@ class WorkdirAcceptance:
         threading.Thread(target=restore, daemon=True).start()
         QTest.qWait(400)
         # Keep WorkspacePicker observing state during outage
+        self.engine.rootObjects()[0].openWorkspacePicker('remote')
         picker = self._find_qml('workspacePicker')
-        if picker is not None:
-            picker.openPicker('remote')
-            picker.openBrowserFresh(self.backend.activeRemoteWorkspace.get('remotePath', ''))
+        assert picker is not None, 'WorkspacePicker not found in Main.qml'
+        picker.openBrowserFresh(self.backend.activeRemoteWorkspace.get('remotePath', ''))
 
         recovered_text = self.call_tool('read', {'path': 'alpha.txt'}, timeout=max(120, outage_sec + 90), label='read across SSH drop')
         assert released.is_set(), 'Tool completed before simulated outage ended'

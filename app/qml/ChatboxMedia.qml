@@ -107,6 +107,7 @@ Column {
                     ChatHitArea {
                         id: headerArea; objectName: "openChatbox_" + card.key
                         selectionController: root.selectionController
+                        onInteractionHoveredChanged: if (interactionHovered) root.Window.window?.prepareMediaPreview?.(card.item.kind)
                         anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onClicked: mouse => { if (mouse.button === Qt.RightButton) contextMenu.popup(mouse.x, mouse.y); else card.open() }
                     }
@@ -206,6 +207,7 @@ Column {
                     Text { font.family: Theme.fontFamily; anchors.centerIn: parent; visible: preview.status === Image.Error; text: I18n.t("图片暂不可预览，点击打开"); color: Theme.muted; font.pixelSize: Theme.font(11, visible, root.selectionController) }
                     ChatHitArea {
                         objectName: "previewChatbox_" + card.key; selectionController: root.selectionController
+                        onInteractionHoveredChanged: if (interactionHovered) root.Window.window?.prepareMediaPreview?.("image")
                         anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onClicked: mouse => { if (mouse.button === Qt.RightButton) { const p = mapToItem(card, mouse.x, mouse.y); contextMenu.popup(p.x, p.y) } else card.open() }
                     }

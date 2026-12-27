@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import Qt, QMetaObject, Q_ARG
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QMetaObject, Q_ARG
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -112,6 +112,9 @@ def test():
         finally:
             window.hide()
             backend.close()
+            # Destroy popup bindings while the context still owns a live backend.
+            engine.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             app.quit()
 
 

@@ -88,6 +88,7 @@ ApplicationWindow {
         if (!firstFrameNotified) {
             firstFrameNotified = true
             backend.notifyFirstFrameRendered()
+            Qt.callLater(workspacePicker.compile)
         }
     }
     property bool searchVisible: false
@@ -194,7 +195,7 @@ ApplicationWindow {
             window.settingsTab=8;window.page="settings"
         }
     }
-    readonly property bool mediaOverlayActive: imageViewer.visible || videoViewer.visible || chatDrop.containsDrag
+    readonly property bool mediaOverlayActive: imageViewer.showing || videoViewer.showing || chatDrop.containsDrag
     property int settingsTab: 0
     property string notification: ""
     property string avatarChatKey: String(Math.random())
@@ -538,7 +539,7 @@ ApplicationWindow {
             backend.cowork.showOverview()
             Qt.callLater(window.focusWorkArea)
         } else {
-            workspacePicker.openForConversation()
+            workspacePicker.present(picker => picker.openForConversation())
         }
     }
     function startProjectChat(row) {
@@ -580,6 +581,7 @@ ApplicationWindow {
         else backend.openWebPreview(url, title)
     }
     function previewChatDocument(item, sourceWidget, conversation) {
+        remoteOpenRequest = ""
         if (backend.openExternalHtml(item.path)) return
         if (!groupPageOpen) window.page = "chat"
         webPane.showDocument(item, sourceWidget || "", conversation)
@@ -590,11 +592,25 @@ ApplicationWindow {
     }
     // Request id of the server file being fetched for a remote chat item.
     property string remoteOpenRequest: ""
+    function cancelPendingPopups() {
+        remoteOpenRequest = ""
+        workspacePicker.pending = null
+        imageViewer.pending = null
+        videoViewer.pending = null
+    }
+    function prepareMediaPreview(kind) {
+        if (kind === "image") imageViewer.preload()
+        else if (kind === "video") videoViewer.preload()
+    }
     function previewVideo(item) {
         remoteOpenRequest = ""
-        videoViewer.show(item)
+        videoViewer.present(viewer => viewer.show(item))
+    }
+    function showImage(info, siblings) {
+        imageViewer.present(viewer => viewer.show(info, siblings || [info]))
     }
     function previewChatImage(item, siblings) {
+        remoteOpenRequest = ""
         if (item.kind === "web") { previewChatWeb(item); return }
         // Remote items never fall back to a local file check: a Windows server
         // path can name a different file on this PC. A whole copy already here
@@ -605,7 +621,7 @@ ApplicationWindow {
         const info = item.url && item.preview !== undefined ? item : backend.chatboxFileInfo(item.path)
         if (info.kind === "video") { previewVideo(info); return }
         if (["markdown", "code", "text"].includes(info.kind)) { previewChatDocument(info); return }
-        if (info.kind === "image" && info.preview) imageViewer.show(info, siblings || [info])
+        if (info.kind === "image" && info.preview) showImage(info, siblings)
         else backend.openChatboxPath(item.path, false)
     }
     Timer { id: dropFocusTimer; interval: 80; onTriggered: if (!coworkLauncher.visible && !window.coworkEmpty) { backend.activateChatWindow(); composer.focusInput() } }
@@ -625,7 +641,8 @@ ApplicationWindow {
     }
     onPageChanged: {
         if (page !== "settings") backend.cancelVisionSetup()
-        if (videoViewer.visible) videoViewer.close()
+        cancelPendingPopups()
+        videoViewer.close()
         if (page === "settings") {
             settingsVisited = true
             backend.ensureSettingsDependenciesReady()
@@ -661,7 +678,7 @@ ApplicationWindow {
             && !coworkEditorLoader.item?.visible
             && !modelPopup.visible
             && !subagentMatrix.visible
-            && !workspacePicker.visible
+            && !workspacePicker.showing
             && !skinCatalogDialogLoader.item?.visible
             && !window.localCapabilitiesVisible
             && !window.wallpaperDialogVisible
@@ -684,7 +701,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
     Shortcut {
         sequence: "Escape"
-        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && !sidebarMenus.renameOpen && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
+        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.showing && !sidebarMenus.renameOpen && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
         onActivated: {
             if (window.draggingProjectId) window.endProjectDrag()
             else if (window.draggedSession) window.cancelSessionDrag()
@@ -704,17 +721,18 @@ ApplicationWindow {
             if (!backend.remoteFiles.loading && window.notification === "正在读取服务器文件…") { window.notification = ""; toastTimer.stop() }
         }
         function onOpened(requestId, info) {
-            if (requestId !== window.remoteOpenRequest) return
+            if (!requestId || requestId !== window.remoteOpenRequest) return
             window.remoteOpenRequest = ""
             if (["markdown", "code", "text"].includes(info.kind)) window.previewChatDocument(info)
             else if (info.kind === "video") window.previewVideo(info)
-            else if (info.kind === "image" && info.preview) imageViewer.show(info, [info])
+            else if (info.kind === "image" && info.preview) window.showImage(info)
             else window.remoteOpenRequest = backend.remoteFiles.open(info, "external")
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
         function onViewChanged() {
-            if (videoViewer.visible && videoViewer.session !== backend.activeSession) videoViewer.close()
+            window.cancelPendingPopups()
+            if (videoViewer.showing && videoViewer.item.session !== backend.activeSession) videoViewer.close()
             window.avatarChatKey = String(Math.random())
             const hadWorkspace = webPane.opened && webPane.mode === "study"
             window.syncStudySidebar()
@@ -819,13 +837,64 @@ ApplicationWindow {
         onSessionChosen: row => window.selectSidebar(row)
         onClosed: if (!window.sidebarSwitching) Qt.callLater(window.focusWorkArea)
     }
-    FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString()) }
-    WorkspacePicker {
+    // Compile the keyboard-accessible picker after the first frame. Hover can
+    // incubate a hidden popup; a click or direct call must finish it immediately.
+    // Retain each instance for repeated opens and existing object handles.
+    component LazyPopup: Loader {
+        required property url popupUrl
+        readonly property bool showing: !!item?.visible
+        property Component prepared
+        property var pending: null
+
+        function compile() {
+            if (!item && status === Loader.Null)
+                prepared = Qt.createComponent(popupUrl, Component.Asynchronous)
+        }
+        function preload(background = true) {
+            if (status !== Loader.Null) return
+            asynchronous = background
+            if (prepared?.status === Component.Ready) sourceComponent = prepared
+            else setSource(popupUrl)
+        }
+        function present(action) {
+            if (item) {
+                action(item)
+                return
+            }
+            pending = action
+            if (status === Loader.Loading) asynchronous = false
+            else preload(false)
+        }
+        function close() {
+            pending = null
+            item?.close()
+        }
+        onLoaded: {
+            const action = pending
+            pending = null
+            prepared = null
+            if (action) action(item)
+        }
+        onStatusChanged: if (status === Loader.Error) {
+            pending = null
+            prepared = null
+            source = ""
+        }
+    }
+    function openWorkspacePicker(initialTab) {
+        workspacePicker.present(picker => picker.openPicker(initialTab))
+    }
+    FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.item?.chooseLocalUrl(selectedFolder.toString()) }
+    LazyPopup {
         id: workspacePicker
-        allowRemote: backend.desktopSettings.remoteWorkspaceEnabled === true
-        onBrowseLocalRequested: folderDialog.open()
-        onProjectSessionRequested: row => window.startProjectChat(row)
-        onWorkspaceSelected: {
+        popupUrl: Qt.resolvedUrl("WorkspacePicker.qml")
+        onItemChanged: if (item) item.allowRemote = Qt.binding(() => backend.desktopSettings.remoteWorkspaceEnabled === true)
+    }
+    Connections {
+        target: workspacePicker.item
+        function onBrowseLocalRequested() { folderDialog.open() }
+        function onProjectSessionRequested(row) { window.startProjectChat(row) }
+        function onWorkspaceSelected() {
             window.searchVisible = false
             window.page = "chat"
             Qt.callLater(composer.focusInput)
@@ -855,11 +924,14 @@ ApplicationWindow {
         }
     }
     FileDialog { id: attachmentDialog; title: I18n.t("添加文件"); fileMode: FileDialog.OpenFiles; onAccepted: window.acceptChatFiles(selectedFiles.map(url => url.toString())) }
-    ImagePreview { id: imageViewer }
-    VideoPreview { id: videoViewer }
+    LazyPopup { id: imageViewer; popupUrl: Qt.resolvedUrl("ImagePreview.qml") }
+    LazyPopup { id: videoViewer; popupUrl: Qt.resolvedUrl("VideoPreview.qml") }
     onVisibleChanged: {
         if (visible) sidebarNowMs = Date.now()
-        else if (videoViewer?.visible) videoViewer.close()
+        else {
+            cancelPendingPopups()
+            videoViewer?.close()
+        }
     }
 
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
@@ -1127,6 +1199,7 @@ ApplicationWindow {
                     height: parent.height
                     text: backend.cowork.active ? I18n.t("工作台") : I18n.t("新建会话")
                     glyph: backend.cowork.active ? "cowork-workspace" : "plus"; hint: text
+                    onHoveredChanged: if (hovered && !backend.cowork.active) workspacePicker.preload()
                     onClicked: window.startChat()
                     contentItem: Item {
                         Row {
@@ -1260,7 +1333,8 @@ ApplicationWindow {
                     visible: !backend.cowork.active
                     glyph: "sidebar-add"
                     hint: I18n.t("打开项目文件夹")
-                    onClicked: workspacePicker.openPicker()
+                    onHoveredChanged: if (hovered) workspacePicker.preload()
+                    onClicked: window.openWorkspacePicker()
                 }
             }
             // Keep each viewport and its scroll position when switching modes.
