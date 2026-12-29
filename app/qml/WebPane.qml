@@ -60,7 +60,7 @@ Rectangle {
     function openBrowser() {
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
-        if (mode === "database" && backend.desktopPlugins.page.id === "database") backend.desktopPlugins.closePage()
+        if (mode === "database" && backend.desktopPlugins.page.id === "database") backend.desktopPlugins.closePanePage()
         if (mode === "document") backend.documentPreview.cancel()
         previewWidget = ""; previewConversation = null
         mode = "web"; opened = true
@@ -69,7 +69,7 @@ Rectangle {
         const clean = backend.normalizeWebUrl(url)
         if (!backend.webviewAvailable || !clean) return
         const origin = previewOrigin(conversation)
-        if (backend.desktopPlugins.page.id !== "web-browser") backend.desktopPlugins.closePage()
+        if (backend.desktopPlugins.page.id !== "web-browser") backend.desktopPlugins.closePanePage()
         openBrowser()
         browser.submit(clean, title || "", origin)
     }
@@ -77,7 +77,7 @@ Rectangle {
         const source = sourceWidget && backend.desktopPlugins.page.id === sourceWidget ? sourceWidget : ""
         previewWidget = source
         previewConversation = previewOrigin(conversation)
-        if (!source) backend.desktopPlugins.closePage()
+        if (!source) backend.desktopPlugins.closePanePage()
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
         documentPath = item.path; pageTitle = item.title || item.name || item.path.split(/[\\/]/).pop()
@@ -94,7 +94,7 @@ Rectangle {
         else if (source && backend.desktopPlugins.page.id === source) { backend.documentPreview.cancel(); mode = source === "database" ? "database" : "plugin"; previewWidget = "" }
         else dismiss()
     }
-    function showSubagent() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); mode = "subagent"; opened = true }
+    function showSubagent() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePanePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); mode = "subagent"; opened = true }
     function showPlugin() {
         if (backend.desktopPlugins.page.id === "database" && backend.desktopPlugins.page.builtin) {
             previewWidget = ""; previewConversation = null
@@ -114,7 +114,7 @@ Rectangle {
     }
     function showStudyBuddy() {
         if (opened && mode === "study") return
-        backend.desktopPlugins.closePage()
+        backend.desktopPlugins.closePanePage()
         if (mode === "subagent") backend.subagents.closeView()
         if (mode === "side") backend.sideChat.closeView()
         backend.documentPreview.cancel()
@@ -124,8 +124,8 @@ Rectangle {
     // Side questions replace any other pane content; a subagent keeps running
     // and can be opened again from its usual entry.
     function focusSideInput() { if (mode === "side" && opened && sideSurface.item) sideSurface.item.focusInput() }
-    function showSide() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "subagent") backend.subagents.closeView(); mode = "side"; opened = true }
-    function dismiss() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); if (mode === "subagent") backend.subagents.closeView(); opened = false }
+    function showSide() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePanePage(); backend.documentPreview.cancel(); if (mode === "subagent") backend.subagents.closeView(); mode = "side"; opened = true }
+    function dismiss() { previewWidget = ""; previewConversation = null; backend.desktopPlugins.closePanePage(); backend.documentPreview.cancel(); if (mode === "side") backend.sideChat.closeView(); if (mode === "subagent") backend.subagents.closeView(); opened = false }
     function snapWidth() { motion.snap() }
     function snapWidthTo(targetWidth) { motion.snapTo(Qt.rect(0, 0, Math.max(0, targetWidth) + 1, 1)) }
     function startWidthMotion() { motion.moving = true }
@@ -222,7 +222,7 @@ Rectangle {
     Loader {
         id: pluginSurface; objectName: "desktopPluginSurfaceLoader"
         x: 1; y: heading.height; width: Math.max(0,pane.contentWidth-1); height: parent.height-y
-        active: pane.opened && (pane.mode === "plugin" || pane.mode === "document" && !!pane.previewWidget && pane.previewWidget !== "database")
+        active: pane.opened && backend.desktopPlugins.page.surface !== "workspace" && (pane.mode === "plugin" || pane.mode === "document" && !!pane.previewWidget && pane.previewWidget !== "database")
         visible: pane.mode === "plugin"
         source: active ? "DesktopPluginSurface.qml" : ""
         onLoaded: item.live = Qt.binding(function() { return pane.live && pane.mode === "plugin" })

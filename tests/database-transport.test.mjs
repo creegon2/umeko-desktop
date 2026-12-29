@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import process from 'node:process';
-import { LazyDatabaseMcpTransport } from '../runtime/database-mcp.mjs';
+import { databaseTurnContext, LazyDatabaseMcpTransport } from '../runtime/database-mcp.mjs';
+
+test('starter turns bind the exact source without workspace discovery', () => {
+  const databaseTargetSource = { sourceId: 'sales', scope: 'global', sourceName: 'sales.csv' };
+  const context = databaseTurnContext({ databaseTargetSource });
+  assert.deepEqual(context.details.databaseTargetSource, databaseTargetSource);
+  assert.match(context.content, /mcp__umeko_database__ask directly/);
+  assert.match(context.content, /ls, find, read or bash/);
+  assert.ok(context.content.includes(JSON.stringify(databaseTargetSource)));
+  assert.equal(databaseTurnContext({}), null);
+  assert.doesNotMatch(databaseTurnContext({ databaseOrdinaryFiles: ['x'] }).content, /databaseTargetSource/);
+});
 
 const call = (id, question = 'q', argumentsExtra = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ask', arguments: { question, ...argumentsExtra } } });
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));

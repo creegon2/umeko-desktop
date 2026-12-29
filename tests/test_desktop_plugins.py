@@ -42,6 +42,18 @@ class WidgetManifestTests(unittest.TestCase):
         self.path = self.folder / 'manifest.json'
         self.manifest = json.loads(self.path.read_text(encoding='utf-8'))
 
+    def test_workspace_navigation(self):
+        base = dict(self.manifest, lifecycle='application', surface='workspace')
+        for override in [dict(surface='other'), dict(lifecycle='session'), dict(page=''),
+                         dict(navLabel=' '), dict(navLabel='test\n'), dict(navLabel='x'*25),
+                         dict(navOrder=True), dict(navOrder=10001), dict(navOrder=-1001)]:
+            with self.subTest(override=override), self.assertRaises(PluginError):
+                self.path.write_text(json.dumps({**base, **override}))
+                validate(self.folder)
+        self.path.write_text(json.dumps(dict(base, navLabel='  工作台  ')))
+        manifest = validate(self.folder)[0]
+        self.assertEqual((manifest['navLabel'], manifest['navOrder']), ('工作台', 100))
+
     def test_many_widget_tools_can_share_one_method(self):
         for count in (16, 17, 32, 65):
             with self.subTest(count=count):
@@ -240,20 +252,24 @@ class DesktopPluginTests(unittest.TestCase):
         self.manager.setEnabled('task-records', False)
         self.assertEqual(other.prepared_task, '')
         self.assertEqual(other.task_attempt, 42)
-    def fixture(self,identifier='session-demo',version='1.0.0',config=None,lifecycle='session'):
+    def fixture(self,identifier='session-demo',version='1.0.0',config=None,lifecycle='session',workspace=False):
         folder=self.path/(identifier+'-'+version);shutil.copytree(ROOT/'umeko-plugins/file-tree',folder)
         manifest=json.loads((folder/'manifest.json').read_text());manifest.update(id=identifier,version=version,builtin=True,permissions=['workspace.read','session.read','session.write'])
         manifest.pop('liveConfig',None)
         manifest['agent']['methods']={'rpc':{'description':'Return supplied data and publish progress','parameters':{'type':'object','properties':{'value':{'type':'string','maxLength':8}},'required':['value'],'additionalProperties':False}}}
         manifest['lifecycle']=lifecycle
         if lifecycle=='application':
-            manifest.pop('page',None)
+            if workspace:
+                manifest.update(surface='workspace', navLabel='工作台', navOrder=2)
+            else:
+                manifest.pop('page',None)
             for name in ('capture','notifySaved','delayed'):
                 manifest['agent']['methods'][name]={'description':name,'parameters':{'type':'object','properties':{},'additionalProperties':False}}
         (folder/'manifest.json').write_text(json.dumps(manifest))
         marker=self.path/'activated'
         (folder/'scripts/plugin.py').write_text('from pathlib import Path\nfrom umeko_plugin_sdk import Plugin\nimport time\n'+f'Path({str(marker)!r}).write_text("activated")\n'+'''class Fixture(Plugin):
     def handle(self,method,args):
+        if method=='scope':return self.context.user_scope_key
         if method=='rpc':
             message=self.context.notify_agent('inspection progress',data={'value':args['value']})
             self.context.publish('inspection',{'value':args['value']})
@@ -280,6 +296,42 @@ def create_plugin(context):return Fixture(context)
             for p in folder.rglob('*'):
                 if p.is_file():stream.write(p,p.relative_to(folder).as_posix())
         return archive,marker
+    def test_workspace_ownership(self):
+        m = self.manager
+        archive, _ = self.fixture('desk', lifecycle='application', workspace=True)
+        m.importZip(QUrl.fromLocalFile(str(archive)).toString())
+        self.wait(lambda: not m.busy)
+        self.assertIn('desk', m.entries, m.status)
+        self.assertFalse(m.enabled('desk'))
+        m.setEnabled('desk', True)
+        self.wait(lambda: m.workers['desk']['ready'])
+        worker = m.workers['desk']
+        m.entries['other'] = dict(m.entries['desk'], id='other', navOrder=-1)
+        m.settings['enabled']['other'] = True
+        self.assertEqual([e['id'] for e in m.workspacePlugins], ['other', 'desk'])
+        del m.entries['other'], m.settings['enabled']['other']
+        self.assertNotIn('desk', [e['id'] for e in m.sessionPlugins])
+        recent = dict(m.settings.get('recentPages', {}))
+        self.assertTrue(m.openPage('desk'))
+        self.assertEqual(m.page['navLabel'], '工作台')
+        self.assertEqual(m.settings.get('recentPages', {}), recent)
+        self.assertRegex(m.userScopeKey, r'^u_[0-9a-f]{24}$')
+        self.assertEqual(self.call('scope')['result'], m.userScopeKey)
+        m.closePanePage()
+        self.host._view.key = 'changed'
+        m.synchronize()
+        self.assertEqual(m.page['id'], 'desk')
+        m.closeWorkspace()
+        self.assertFalse(m.page)
+        self.assertIs(m.workers['desk'], worker)
+        self.assertTrue(m.openPage('desk'))
+        m.setEnabled('desk', False)
+        self.assertFalse(m.page or m.workspacePlugins)
+        m.setEnabled('desk', True)
+        self.assertTrue(m.openPage('desk'))
+        self.assertTrue(m.uninstall('desk'))
+        self.assertFalse(m.page or m.workspacePlugins)
+
     def test_loop_review_default_captures_before_tools_and_respects_disable(self):
         self.assertTrue(self.manager.enabled('change-review'))
         self.manager.setEnabled('change-review',False)

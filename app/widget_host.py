@@ -19,7 +19,7 @@ from .workflow_chats import OPERATIONS as WORKFLOW_OPERATIONS, WorkflowChats
 from .im_widget_channel import DIRECT_WIDGET_ID, OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
 from collections import OrderedDict
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QUrl, SIGNAL
 
 
 TASK_FIELDS = {
@@ -37,6 +37,7 @@ TASK_FIELDS = {
 }
 
 OPERATIONS = {
+    'dialogs.pickDirectory': ('workspace.read', None),
     'systemPrompt.inspect': ('pi.read', None),
     'systemPrompt.toggle': ('pi.manage', None),
     'systemPrompt.save': ('pi.manage', None),
@@ -132,6 +133,8 @@ def requires_confirmation(name):
 
 class WidgetHost(QObject):
     changed = Signal()
+    directoryDialogRequested = Signal(str, str, str)
+    directoryDialogClosed = Signal(str)
     _workspaceReply = Signal(object, object)
 
     def __init__(self, manager):
@@ -144,6 +147,7 @@ class WidgetHost(QObject):
         self._mcp_check_request = None
         self.jobs = OrderedDict()
         self.requests = {}
+        self._directory = None
         self.activity = {}
         self.checkpoint_locks = {}
         self._panel_approval = {}
@@ -220,7 +224,36 @@ class WidgetHost(QObject):
         for record in getattr(pool, 'records', {}).values():
             pool.write(record, {'type': 'checkpoint_lock', 'locked': self.workspace_locked(record.workspace)})
 
+    def cancel_directory(self, identifier):
+        request = self._directory
+        if request and request['widget'] == identifier:
+            self._directory = None
+            self.directoryDialogClosed.emit(request['id'])
+            self._reply(request, {'ok': False, 'error': '插件页面已关闭'})
+
+    @Slot(str, result=QUrl)
+    def directoryUrl(self, path):
+        return QUrl.fromLocalFile(path) if path else QUrl()
+
+    @Slot(str, str, bool)
+    def resolveDirectoryDialog(self, requestId, path, cancelled):
+        request = self._directory
+        if not request or request['id'] != requestId:
+            return
+        self._directory = None
+        try:
+            self._owner(request)
+            if path.startswith('file:'):
+                path = QUrl(path).toLocalFile()
+            if not cancelled and not path:
+                raise ValueError('请选择本机目录')
+            result = {'path': '' if cancelled else str(Path(path).resolve()), 'cancelled': cancelled}
+            self._reply(request, {'ok': True, 'result': result})
+        except (ValueError, OSError, RuntimeError) as error:
+            self._reply(request, {'ok': False, 'error': str(error)})
+
     def stop(self, identifier):
+        self.cancel_directory(identifier)
         if identifier == 'pi-manager':
             if self._mcp_check_request:
                 self.b.piManagement.cancel_mcp_test()
@@ -278,6 +311,10 @@ class WidgetHost(QObject):
             raise ValueError('Widget instance has stopped')
         if not self.m.enabled(identifier) or not self.m.session_enabled(identifier):
             raise ValueError('Widget is not enabled')
+        if request['operation'] == 'dialogs.pickDirectory':
+            if getattr(self.m, '_page', '') != identifier:
+                raise ValueError('请先打开插件页面')
+            return identifier
         if request['operation'] in IM_OPERATIONS:
             registry = getattr(self.m, 'widget_tools', None)
             channel = registry and any(tool['scope'] == 'channel' for tool in registry.declarations(identifier))
@@ -375,6 +412,15 @@ class WidgetHost(QObject):
             if permission not in perms:
                 if not (operation in ('workspace.writeFile', 'workspace.remove') and 'git.write' in perms):
                     raise ValueError('Widget permission is required: ' + permission)
+            if operation == 'dialogs.pickDirectory':
+                if self._directory:
+                    raise ValueError('已有目录选择窗口打开')
+                if not self.receivers(SIGNAL('directoryDialogRequested(QString,QString,QString)')):
+                    raise ValueError('当前环境无法打开目录选择窗口')
+                self._directory = request
+                self.directoryDialogRequested.emit(request['id'], str(args.get('title') or ''),
+                                                   str(args.get('initialPath') or ''))
+                return
             if getattr(self.b._view, 'cowork', '') and operation.startswith('pi.') and permission == 'pi.manage':
                 raise ValueError('请在 Coworker 编辑器中调整角色工具')
             if operation in WORKSPACE_OPERATIONS:

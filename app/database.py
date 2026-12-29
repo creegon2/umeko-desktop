@@ -1299,11 +1299,13 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self.mutate('delete', scope, scope_id, source_id)
 
     @Slot(str, str, str)
-    def stageStarter(self, question, source_id, scope):
+    @Slot(str, str, str, str)
+    def stageStarter(self, question, source_id, scope, source_name=''):
         record = self._current()
         if not record:
             return
-        record.staged_starter = (str(question), str(source_id), str(scope))
+        target = (str(question), str(source_id), str(scope))
+        record.staged_starter = (*target, source_name.strip()) if source_name.strip() else target
 
 
     @Slot(str, str)

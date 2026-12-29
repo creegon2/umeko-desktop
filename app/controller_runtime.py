@@ -225,9 +225,14 @@ class PiControllerMixin:
         target = getattr(record, 'staged_starter', None)
         if not target:
             return None, False
-        question, source_id, scope = target
+        question, source_id, scope, *name = target
         matched = bool(question) and str(text).strip() == str(question).strip()
-        return ({'sourceId': str(source_id), 'scope': str(scope)} if matched and source_id else None), True
+        if not matched or not source_id:
+            return None, True
+        bound = {'sourceId': str(source_id), 'scope': str(scope)}
+        if name and name[0]:
+            bound['sourceName'] = name[0]
+        return bound, True
 
     def _database_send_fields(self, record, text, attachments):
         ordinary = []

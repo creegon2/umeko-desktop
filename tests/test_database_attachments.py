@@ -311,6 +311,12 @@ class DatabaseAttachmentTests(unittest.TestCase):
             self.assertEqual(host._database.preflight_calls, [[bad.name]])
             host._database._submit.assert_not_called()
 
+    def test_named_starter(self):
+        record = SessionState()
+        record.staged_starter = ('sales?', 's1', 'global', 'sales.csv')
+        self.assertEqual(PiControllerMixin._database_starter_target(record, 'sales?'),
+                         ({'sourceId': 's1', 'scope': 'global', 'sourceName': 'sales.csv'}, True))
+
     def test_running_payload_carries_ordinary_paths_and_starter_target(self):
         record = SessionState()
         record.staged_starter = ('What is here?', 'source-1', 'global')

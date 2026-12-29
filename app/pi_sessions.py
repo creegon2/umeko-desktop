@@ -74,7 +74,7 @@ class SessionState:
     # Keeping this on the draft is important because a first send promotes the
     # temporary ``pending-*`` id to Pi's real UUID.
     database_enabled: bool | None = None
-    staged_starter: tuple[str, str, str] | None = None
+    staged_starter: tuple[str, str, str] | tuple[str, str, str, str] | None = None
     # Legacy per-session home id. DatabaseManager migrates this value while
     # preserving old private data during the transition from data_qa.
     data_qa_id: str = ""

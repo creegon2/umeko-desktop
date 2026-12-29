@@ -103,6 +103,23 @@ def validate(folder, *, ignore_junk=False):
     lifecycle=m.get('lifecycle','session')
     if lifecycle not in ('session','application'):raise PluginError('lifecycle 必须为 session 或 application')
     m['lifecycle']=lifecycle
+    surface = m.setdefault('surface', 'pane')
+    if surface not in ('pane', 'workspace'):
+        raise PluginError('surface 必须为 pane 或 workspace')
+    if surface == 'workspace':
+        page = m.get('page')
+        if lifecycle != 'application' or not isinstance(page, str) or not page.lower().endswith(('.qml', '.html', '.htm')):
+            raise PluginError('工作区插件须使用 application 生命周期并提供 HTML 或 QML 页面')
+    if 'navLabel' in m:
+        label = m['navLabel']
+        if not isinstance(label, str) or not 1 <= len(label.strip()) <= 24 or label.splitlines() != [label]:
+            raise PluginError('导航名称须为 1 至 24 个字符的单行文本')
+        m['navLabel'] = label.strip()
+    else:
+        m['navLabel'] = m['name']
+    order = m.setdefault('navOrder', 100)
+    if type(order) is not int or not -1000 <= order <= 10000:
+        raise PluginError('navOrder 须为 -1000 至 10000 的整数')
     if not isinstance(m.get('summary'),str) or not m['summary'].strip() or len(m['summary'])>20 or '\n' in m['summary'] or '\r' in m['summary']:
         raise PluginError('Widget 插件必须提供 20 字以内的单行 summary 简介')
     perms=m.get('permissions',[])

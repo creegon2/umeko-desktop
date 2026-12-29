@@ -74,6 +74,46 @@ class WidgetHostTests(unittest.TestCase):
         self.app.processEvents()
         return identifier
 
+    def test_directory_dialog(self):
+        m, host = self.manager, self.host
+        op = 'dialogs.pickDirectory'
+        m._page = 'a'
+        self.assertEqual(host.capabilities['operations'][op]['permission'], 'workspace.read')
+        self.assertIn('workspace.read', m.replies[self.request(op)]['error'])
+        m.entries['a']['permissions'].append('workspace.read')
+        self.assertFalse(m.replies[self.request(op)]['ok'])
+        seen = []
+        host.directoryDialogRequested.connect(lambda *args: seen.append(args))
+        first = self.request(op, {'title': '选择', 'initialPath': 'test'}, session={'token': 'old'})
+        self.assertEqual(seen, [(first, '选择', 'test')])
+        self.assertEqual(m.replies[self.request(op)]['error'], '已有目录选择窗口打开')
+        host.resolveDirectoryDialog(first, Path.cwd().as_uri(), False)
+        self.assertEqual(m.replies[first]['result'], {'path': str(Path.cwd()), 'cancelled': False})
+        second = self.request(op)
+        host.resolveDirectoryDialog(second, '', True)
+        self.assertEqual(m.replies[second]['result'], {'path': '', 'cancelled': True})
+        third = self.request(op)
+        host.stop('a')
+        self.assertFalse(m.replies[third]['ok'])
+        m._page = ''
+        self.assertFalse(m.replies[self.request(op)]['ok'])
+        self.assertEqual(m._session['workspace'], '/fixture')
+
+    def test_directory_sdk(self):
+        from concurrent.futures import ThreadPoolExecutor
+        requests = []
+        def emit(frame):
+            args = frame['arguments']
+            requests.append(args)
+            context._deliver_sync_response({'requestId': args['id'], 'ok': True, 'result': {'cancelled': True}})
+        context = Context(Path('.'), Path('.'), {}, {}, ['workspace.read'], emit=emit,
+                          host_capabilities=self.host.capabilities)
+        self.assertEqual(context.request_host('dialogs.pickDirectory'), requests[0]['id'])
+        self.assertEqual(requests[0]['session'], {})
+        with ThreadPoolExecutor(1) as pool:
+            self.assertTrue(pool.submit(context.pick_directory, timeout=1).result()['cancelled'])
+        self.assertFalse(context._sync_waiters)
+
     def test_mcp_preview_is_redacted_and_confirmation_consumes_it_once(self):
         from app.mcp_import import public_mcp_check
 

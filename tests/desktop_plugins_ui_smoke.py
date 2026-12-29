@@ -394,6 +394,42 @@ try:
     assert find('desktopPluginQuickList').property('count')==0
     click('desktopPluginSettingsButton')
     wait(lambda:find('desktopPluginsPage').isVisible(),'Empty menu lost the settings entry')
+    import zipfile
+    archive = base / 'workspace.zip'
+    with zipfile.ZipFile(archive, 'w') as package:
+        package.writestr('manifest.json', json.dumps(dict(
+            kind='umeko-plugin', apiVersion=1, id='desk', name='Demo', version='1.0.0',
+            lifecycle='application', surface='workspace', navLabel='工作台', summary='示例',
+            page='Page.qml', entrypoint='plugin.py:create_plugin', agent={'document':'README.md'})))
+        package.writestr('README.md', 'Demo')
+        package.writestr('config.json', '{}')
+        package.writestr('config.schema.json', '{"type":"object","properties":{}}')
+        package.writestr('plugin.py', 'from umeko_plugin_sdk import Plugin as create_plugin')
+        package.writestr('Page.qml', 'import QtQuick\nItem { required property var sdk; objectName: "deskPage" }')
+    manager.importZip(QUrl.fromLocalFile(str(archive)).toString())
+    wait(lambda: not manager.busy, 'workspace import')
+    assert find('desktopPluginsPage').property('selectedId') == 'desk', manager.status
+    assert find('enableWorkspacePlugin').property('text') == '启用并打开「工作台」'
+    click('enableWorkspacePlugin')
+    wait(lambda: find('deskPage') and find('deskPage').isVisible(), 'workspace page')
+    rail = find('workspacePluginRail')
+    below = find('openCoworkButton') if find('openCoworkButton').isVisible() else find('settingsButton')
+    assert abs(rail.y() + rail.height() + 4 - below.y()) < 1
+    assert window.property('page') == 'pluginWorkspace'
+    assert find('workspacePageTitle').property('text') == '工作台'
+    assert not find('chatPage').isVisible() and not find('webPane').isVisible()
+    QMetaObject.invokeMethod(find('webPane'), 'dismiss')
+    assert manager.page['id'] == 'desk' and not find('desktopPluginSurfaceLoader').property('active')
+    QTest.keyClick(window, Qt.Key_Escape)
+    wait(lambda: window.property('page') == 'chat' and not manager.page, 'workspace escape')
+    click('workspacePlugin_desk')
+    assert window.property('page') == 'pluginWorkspace'
+    manager.setEnabled('desk', False)
+    assert window.property('page') == 'chat' and not rail.isVisible()
+    manager.setEnabled('desk', True)
+    assert manager.openPage('desk')
+    assert manager.uninstall('desk')
+    assert window.property('page') == 'chat' and not rail.isVisible()
     assert not warnings,warnings
     print('DESKTOP_PLUGINS_UI_OK: Agent subpage, chat-boundary launcher, toggle, file attach/copy/rename/delete, branch picker/create, exact section collapse, Git context actions and explorer selection, session cleanup',flush=True)
 finally:

@@ -187,9 +187,13 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
         }
         manager._rows["global", "global"] = [{
             "source_id": "sales", "name": "sales.csv", "state": "ready",
+            "starters": ["按地区和月份汇总各渠道的销售额，并列出每个月销售额最高的十种商品" * 3],
             "tables": [{"name": "orders", "row_count": 10,
                         "columns": [{"name": "amount", "type": "REAL"}]}],
         }]
+        manager._rows["global", "global"].append({
+            "source_id": "cost", "name": "cost.csv", "state": "ready", "starters": ["总成本？"],
+        })
         source_rows = list(manager._rows["global", "global"])
         self.enterContext(patch.object(
             manager, "_cold",
@@ -201,6 +205,14 @@ class DatabaseV05Offscreen(ui.DatabaseWidgetOffscreenTests):
         self._wait(lambda: self._find("databaseLibrary_global_synonym_syn-1") is not None, "synonym row")
         self._wait(lambda: self._find("databaseLibrary_global_example_ex-1") is not None, "example row")
 
+        self._wait(lambda: self._find("databaseSourceFilter_2") is not None, "source chips")
+        QTest.qWait(150)
+        self.assertEqual(self._find("databaseStarter_0_text").property("lineCount"), 2)
+        self._click(self._find("databaseSourceFilter_2"))
+        self.assertFalse(self._find("databaseStarter_0").isVisible())
+        self.assertTrue(self._find("databaseStarter_1").isVisible())
+        self._click(self._find("databaseSourceFilter_0"))
+        self.assertTrue(self._find("databaseStarter_0").isVisible())
         scope_id = manager.workspaceScopeId
         manager.saveQuestion("project", scope_id, {"question": "常用销售额问题"})
         manager.savedQuestionsChanged.emit()

@@ -474,7 +474,8 @@ class DesktopPlugins(QObject):
         )
         must_disable = escalated_lifecycle or escalated_perms or sandbox_blocked or app_cap_exceeded
 
-        if was_open and (not manifest.get('page') or must_disable):
+        if was_open and (not manifest.get('page') or must_disable or
+                         manifest.get('surface', 'pane') != self.entries[identifier].get('surface', 'pane')):
             self.closePage()
             was_open = False
 
@@ -497,7 +498,7 @@ class DesktopPlugins(QObject):
         state['reloadCount'] = int(state.get('reloadCount', 0)) + 1
         if was_open:
             self._error = ''
-        if self._web_server is not None and (self._page != identifier or self._page_type(identifier) != 'html'):
+        if self._web_server is not None and was_open and self._page_type(identifier) != 'html':
             self._web_server.revoke()
         self._ui_revisions[identifier] = self._ui_revisions.get(identifier, 0) + 1
         self._hot_watcher.refresh_baseline(identifier, folder, self.entries[identifier])
@@ -920,7 +921,7 @@ class DesktopPlugins(QObject):
         # The native page becomes available when both assets are installed.
         entries = ((k, e) for k, e in self.entries.items()
                    if k != 'database' or self._database_installed())
-        return sorted([{**e,**self.icon_for(k),'lifecycle':e.get('lifecycle','session'),'enabled':self.enabled(k),'sessionEnabled':self.session_enabled(k),'hasPage':bool(e.get('page')),'running':bool(self.workers.get(k,{}).get('ready')),'starting':k in self.workers and not self.workers[k]['ready'],'hotReload':self.hot_reload_enabled(k),'uiRevision':self._ui_revisions.get(k,0),'reloadError':self._reload_error(k),'pageType':self._page_type(k)} for k,e in entries],key=lambda e:e['name'])
+        return sorted([{**e,**self._navigation(e),**self.icon_for(k),'lifecycle':e.get('lifecycle','session'),'enabled':self.enabled(k),'sessionEnabled':self.session_enabled(k),'hasPage':bool(e.get('page')),'running':bool(self.workers.get(k,{}).get('ready')),'starting':k in self.workers and not self.workers[k]['ready'],'hotReload':self.hot_reload_enabled(k),'uiRevision':self._ui_revisions.get(k,0),'reloadError':self._reload_error(k),'pageType':self._page_type(k)} for k,e in entries],key=lambda e:e['name'])
     @Property('QVariantList',constant=True)
     def iconCatalog(self):return self._icons
     def icon_for(self,identifier):
@@ -939,10 +940,32 @@ class DesktopPlugins(QObject):
                         result['colorIconSource'] = QUrl.fromLocalFile(str(color)).toString()
                 return result
         return {'iconGlyph':'puzzle','iconSource':''}
+    @staticmethod
+    def _navigation(entry):
+        label = entry.get('navLabel')
+        order = entry.get('navOrder')
+        return {'name': entry['name'], 'surface': entry.get('surface', 'pane'),
+                'navLabel': (label.strip() if isinstance(label, str) else '') or entry['name'],
+                'navOrder': order if type(order) is int and -1000 <= order <= 10000 else 100}
+
+    @Property(str, constant=True)
+    def userScopeKey(self):
+        directory = getattr(getattr(self.b, 'store', None), 'directory', None)
+        try:
+            scope = str(Path(directory).resolve()) if isinstance(directory, (str, Path)) else 'default'
+        except (OSError, ValueError, RuntimeError):
+            scope = 'default'
+        return 'u_' + hashlib.sha256(scope.encode()).hexdigest()[:24]
+
+    @Property('QVariantList', notify=changed)
+    def workspacePlugins(self):
+        return sorted((e for e in self.rows if e['enabled'] and e['hasPage'] and e['surface'] == 'workspace'),
+                      key=lambda e: (e['navOrder'], e['name']))
+
     @Property('QVariantList',notify=changed)
     def sessionPlugins(self):
         side = getattr(self.b, 'sideChat', None)
-        rows = [e for e in self.rows if e['id'] != 'database' or self._database_supported()]
+        rows = [e for e in self.rows if e['surface'] != 'workspace' and (e['id'] != 'database' or self._database_supported())]
         pages = [e for e in rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
                  and (e['id'] != 'side-chat' or side and side.available(self.b._view))]
         # Database is a built-in native page.  Keep its row visible while the
@@ -978,12 +1001,12 @@ class DesktopPlugins(QObject):
         e=self.entries[self._page];worker=self.workers.get(self._page)
         if not e.get('page'):return {}
         if self._native_page(self._page):
-            return {'id': self._page, 'title': e['name'], 'builtin': True,
+            return {**self._navigation(e), 'id': self._page, 'title': e['name'], 'builtin': True,
                     **self.icon_for(self._page), 'loading': False, 'error': '',
                     'uiRevision': 0, 'hotReload': False, 'pageType': 'qml'}
         page_type = self._page_type(self._page)
         web_url = self._web_url_for(self._page) if page_type == 'html' else ''
-        return {'id':self._page,'title':e['name'],'builtin':e.get('builtin',False),**self.icon_for(self._page),'url':QUrl.fromLocalFile(str(self.path(self._page)/e['page'])).toString(),'selection':self._selection,'config':self.settings.get('config',{}).get(self._page,read(self.path(self._page)/e.get('config','config.json'),{})),'error':self._error or self._reload_error(self._page),'loading':not worker or not worker['ready'],'uiRevision':self._ui_revisions.get(self._page,0),'hotReload':self.hot_reload_enabled(self._page),'pageType':page_type,'webUrl':web_url}
+        return {**self._navigation(e),'id':self._page,'title':e['name'],'builtin':e.get('builtin',False),**self.icon_for(self._page),'url':QUrl.fromLocalFile(str(self.path(self._page)/e['page'])).toString(),'selection':self._selection,'config':self.settings.get('config',{}).get(self._page,read(self.path(self._page)/e.get('config','config.json'),{})),'error':self._error or self._reload_error(self._page),'loading':not worker or not worker['ready'],'uiRevision':self._ui_revisions.get(self._page,0),'hotReload':self.hot_reload_enabled(self._page),'pageType':page_type,'webUrl':web_url}
     @Property(bool,notify=changed)
     def busy(self):return self._busy
     @Property(str,notify=changed)
@@ -1037,7 +1060,7 @@ class DesktopPlugins(QObject):
         key=view.id or 'draft:'+view.key
         switched=self._session.get('token')!=view.key or self._session.get('workspace')!=view.workspace
         if switched:
-            if self._page!="global-agents": self.closePage()
+            if self._page!="global-agents": self.closePanePage()
             for identifier in list(self.workers):
                 if not self.application(identifier):self.stop(identifier)
             self.storage_key=key
@@ -1172,17 +1195,32 @@ class DesktopPlugins(QObject):
         if self._page==identifier and not self._error and not self._reload_error(identifier) and (native_page or identifier in self.workers):return True
         self._failed_services.discard(identifier)
         self.closePage();self._page=identifier;self._error=''
-        recent=self.settings.setdefault('recentPages',{})
-        if recent.get(self.recent_key())!=identifier:
-            recent[self.recent_key()]=identifier;self.save();self.changed.emit()
+        if not self._workspace_open():
+            recent=self.settings.setdefault('recentPages',{})
+            if recent.get(self.recent_key())!=identifier:
+                recent[self.recent_key()]=identifier;self.save();self.changed.emit()
         if not native_page:
             self.start(identifier)
             self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'page.visibility','data':{'visible':True}}})
         self.sessionChanged.emit();self.pageChanged.emit();self.requested.emit();return True
+    def _workspace_open(self):
+        return self.entries.get(self._page, {}).get('surface') == 'workspace'
+
+    @Slot()
+    def closePanePage(self):
+        if not self._workspace_open():
+            self.closePage()
+
+    @Slot()
+    def closeWorkspace(self):
+        if self._workspace_open():
+            self.closePage()
+
     @Slot()
     def closePage(self):
         if not self._page:return
         old=self._page;self._page='';self._selection='';self._error=''
+        self._host_services.cancel_directory(old)
         web_server = getattr(self, '_web_server', None)
         if web_server is not None:
             web_server.revoke()
@@ -1212,7 +1250,7 @@ class DesktopPlugins(QObject):
         def initialize():
             e=self.entries[identifier];config=self.settings.get('config',{}).get(identifier,read(self.path(identifier)/e.get('config','config.json'),{}))
             state=self.worker_state(identifier)
-            p.write(self.frame({'id':'initialize','operation':'initialize','arguments':{'path':str(self.path(identifier)),'stateDir':str(state),'config':config,'session':self.worker_session(identifier,self._session),'hostCapabilities':self._host_services.capabilities,'runtimes':self._host_services.runtimes()}}))
+            p.write(self.frame({'id':'initialize','operation':'initialize','arguments':{'path':str(self.path(identifier)),'stateDir':str(state),'userScopeKey':self.userScopeKey,'config':config,'session':self.worker_session(identifier,self._session),'hostCapabilities':self._host_services.capabilities,'runtimes':self._host_services.runtimes()}}))
         def read_stderr():
             chunk=bytes(p.readAllStandardError())
             if chunk and len(w['stderr'])<4096:
@@ -1965,7 +2003,8 @@ class DesktopPlugins(QObject):
         )
         must_disable = escalated or sandbox_blocked or app_cap_exceeded
         effective_enabled = False if must_disable else bool(was_enabled)
-        if self._page==identifier and not (was_installed and effective_enabled and m.get('page')):
+        if self._page==identifier and not (was_installed and effective_enabled and m.get('page')
+                and m.get('surface', 'pane') == self.entries[identifier].get('surface', 'pane')):
             self.closePage()
             was_open = False
         self.stop(identifier);self.entries[identifier]=m;self.settings.setdefault('config',{}).setdefault(identifier,value['config'])
@@ -1990,7 +2029,7 @@ class DesktopPlugins(QObject):
             keep_open = was_open and effective_enabled and bool(m.get('page'))
             if keep_open:
                 self._error=''
-            if self._web_server is not None and (not keep_open or self._page_type(identifier) != 'html'):
+            if self._web_server is not None and keep_open and self._page_type(identifier) != 'html':
                 self._web_server.revoke()
             should_restart = effective_enabled and (
                 keep_open or self.application(identifier) or (was_session_enabled and not m.get('page'))

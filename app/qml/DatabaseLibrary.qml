@@ -12,6 +12,8 @@ Item {
     property var target: null
     property var savedQuestions: []
     property var starterQuestions: []
+    property var sources: []
+    property string sourceFilter: ""
     readonly property var extraScopes: manager?.extraScopes || []
     readonly property bool draggingFile: session.receiving || project.receiving || globalSection.receiving
     onDraggingFileChanged: if (draggingFile && menu.selecting) menu.close()
@@ -19,6 +21,7 @@ Item {
     onOwnerChanged: {
         menu.close()
         target = null
+        sourceFilter = ""
         Qt.callLater(library.resetLists)
     }
     function title(scope) {
@@ -48,6 +51,7 @@ Item {
         savedQuestions = (projectId ? manager.listSavedQuestions("project", projectId) : [])
             .concat(manager.listSavedQuestions("global", "global"))
         const starters = []
+        const labels = []
         const sections = [session, project, globalSection]
         for (let i = 0; i < extraSections.count; ++i) sections.push(extraSections.itemAt(i))
         for (const section of sections) {
@@ -56,9 +60,16 @@ Item {
                 if (row.kind !== "table" || row.item.state !== "ready") continue
                 for (const question of row.item.starters || [])
                     if (question && !starters.some(q => q.question === question && q.source_id === row.uid && q.scope === section.scope))
-                        starters.push({question, scope: section.scope, source_id: row.uid})
+                    {
+                        const key = JSON.stringify([section.scope, row.uid])
+                        const name = row.item.source_name || row.item.display_name || row.item.name || row.item.filename || row.uid
+                        if (!labels.some(source => source.key === key)) labels.push({key, name})
+                        starters.push({question, scope: section.scope, source_id: row.uid, source_name: name, key})
+                    }
             }
         }
+        sources = labels
+        if (labels.length < 2 || !labels.some(source => source.key === sourceFilter)) sourceFilter = ""
         starterQuestions = starters
     }
     function resetLists() {
@@ -101,7 +112,7 @@ Item {
     function useSavedQuestion(row) {
         const question = String(row?.question || row?.text || "").trim()
         if (!question) return
-        manager.stageStarter(question, row.source_id || "", row.source_scope || row.scope || "project")
+        manager.stageStarter(question, row.source_id || "", row.source_scope || row.scope || "project", row.source_name || "")
         backend.send(question)
     }
     function deleteSavedQuestion(row) {
@@ -231,59 +242,108 @@ Item {
         x: 12
         y: warning.visible ? warning.height : 0
         width: parent.width - 24
-        height: visible ? Theme.control(36) : 0
+        height: visible ? Math.min(contentHeight, Theme.control(150)) : 0
         clip: true
-        contentWidth: questionBar.implicitWidth
+        contentWidth: width
+        contentHeight: questionBar.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.horizontal: ScrollBar {}
-        Row {
-        id: questionBar
-        spacing: 5
-        Text {
-            visible: library.savedQuestions.length > 0
-            text: I18n.t("常用问题")
-            color: Theme.muted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(11)
-            height: Theme.control(28)
-            verticalAlignment: Text.AlignVCenter
-        }
-        Repeater {
-            model: library.savedQuestions
-            delegate: ActionButton {
-                required property var modelData
-                required property int index
-                TapHandler { acceptedButtons: Qt.RightButton; onTapped: library.deleteSavedQuestion(parent.modelData) }
-                objectName: "databaseSavedQuestion_" + index
-                text: String(modelData.question || modelData.text || "").replace(/\s+/g, " ")
-                quiet: true
-                implicitHeight: Theme.control(28)
-                onClicked: library.useSavedQuestion(modelData)
-                HoverTip { active: parent.hovered; text: parent.text }
+        ScrollBar.vertical: ScrollBar {}
+        Column {
+            id: questionBar
+            width: savedBar.width - 10
+            spacing: 4
+            Text {
+                visible: library.savedQuestions.length > 0
+                text: I18n.t("常用问题")
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(11)
+            }
+            Repeater {
+                model: library.savedQuestions
+                delegate: QuestionButton {
+                    objectName: "databaseSavedQuestion_" + index
+                    TapHandler {
+                        enabled: parent.enabled
+                        acceptedButtons: Qt.RightButton
+                        onTapped: library.deleteSavedQuestion(parent.modelData)
+                    }
+                }
+            }
+            Text {
+                visible: library.starterQuestions.length > 0
+                text: I18n.t("推荐提问")
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(11)
+            }
+            Flow {
+                width: parent.width
+                spacing: 4
+                visible: library.sources.length >= 2
+                Repeater {
+                    model: library.sources.length >= 2 ? [{key: "", name: I18n.t("全部")}].concat(library.sources) : []
+                    delegate: ActionButton {
+                        required property var modelData
+                        required property int index
+                        objectName: "databaseSourceFilter_" + index
+                        text: modelData.name
+                        hint: text
+                        primary: library.sourceFilter === modelData.key
+                        width: Math.min(parent.width, chipText.implicitWidth + 16)
+                        height: Theme.control(25)
+                        contentItem: Text {
+                            id: chipText
+                            text: parent.text
+                            color: parent.textColor
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText; elide: Text.ElideMiddle
+                        }
+                        onClicked: library.sourceFilter = modelData.key
+                    }
+                }
+            }
+            Repeater {
+                model: library.starterQuestions
+                delegate: QuestionButton {
+                    objectName: "databaseStarter_" + index
+                    visible: !library.sourceFilter || modelData.key === library.sourceFilter
+                }
             }
         }
-        Text {
-            visible: library.starterQuestions.length > 0
-            text: I18n.t("推荐提问")
-            color: Theme.muted
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(11)
-            height: Theme.control(28)
-            verticalAlignment: Text.AlignVCenter
-        }
-        Repeater {
-            model: library.starterQuestions
-            delegate: ActionButton {
-                required property var modelData
-                required property int index
-                objectName: "databaseStarter_" + index
-                text: String(modelData.question || "")
-                quiet: true
-                implicitHeight: Theme.control(28)
-                onClicked: library.useSavedQuestion(modelData)
-                HoverTip { active: parent.hovered; text: parent.text }
+    }
+    component QuestionButton: ActionButton {
+        id: questionButton
+        required property var modelData
+        required property int index
+        width: questionBar.width
+        height: Math.max(Theme.control(28), questionText.implicitHeight + 8)
+        enabled: library.canEdit && !library.manager.unavailableReason
+        text: String(modelData.question || modelData.text || "").replace(/\s+/g, " ")
+        hint: (badge.visible ? badge.text + " " : "") + text
+        quiet: true
+        onClicked: library.useSavedQuestion(modelData)
+        contentItem: RowLayout {
+            spacing: 6
+            Text {
+                id: badge
+                objectName: "databaseSourceBadge_" + questionButton.index
+                visible: !!questionButton.modelData.source_name
+                text: "[" + (questionButton.modelData.source_name || "") + "]"
+                Layout.maximumWidth: questionButton.width * 0.38
+                textFormat: Text.PlainText; elide: Text.ElideMiddle
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(10); color: Theme.accent
             }
-        }
+            Text {
+                id: questionText
+                objectName: questionButton.objectName + "_text"
+                Layout.fillWidth: true
+                text: questionButton.text
+                textFormat: Text.PlainText; wrapMode: Text.Wrap
+                maximumLineCount: 2; elide: Text.ElideRight
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
+            }
         }
     }
     SplitView {

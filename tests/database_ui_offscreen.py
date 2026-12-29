@@ -385,6 +385,9 @@ class DatabaseWidgetOffscreenTests(unittest.TestCase):
             delete.assert_called_once_with("sales", "global", "global")
         QTest.qWait(400)
         self.assertTrue(_find_descendant(pane, "databaseStarter_0").isVisible())
+        self.assertEqual(self._find("databaseSourceBadge_0").property("text"), "[sales.xlsx]")
+        self.assertEqual(self._find("databaseStarter_0_text").property("maximumLineCount"), 2)
+        self.assertGreater(self._find("databaseStarter_1").y(), self._find("databaseStarter_0").y())
         self.assertNotIn("查看表结构", self._all_text(pane))
         with patch.object(b.database, "previewSource", return_value={}) as show, patch.object(b, "_send") as send:
             self._click(ready)

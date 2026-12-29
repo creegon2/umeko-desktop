@@ -53,7 +53,14 @@ Item {
     Connections {
         target:root.manager
         function onResponse(request,value){settingsSdk.response(request,value)}
-        function onManaged(request,value){settingsSdk.configSaved(request,value)}
+        function onManaged(request, value) {
+            settingsSdk.configSaved(request, value)
+            const imported = value.ok && (value.id === "install" || value.id === "install_directory") && value.result?.manifest?.id
+            if (imported) {
+                search.text = ""
+                root.selectedId = imported
+            }
+        }
     }
     ColumnLayout {
         anchors.fill:parent;spacing:16
@@ -108,6 +115,19 @@ Item {
                                 WidgetIcon {plugin:root.selected || ({});Layout.preferredWidth:Theme.icon(24);Layout.preferredHeight:Theme.icon(24)}
                                 Text { font.family: Theme.fontFamily;text:root.selected ? I18n.widgetText(root.selected,root.selected.name) : "";textFormat:Text.PlainText;color:Theme.ink;font.pixelSize: Theme.font(20, visible);font.weight:Font.DemiBold;Layout.fillWidth:true;wrapMode:Text.Wrap}
                                 Switch {palette.windowText:Theme.ink;palette.buttonText:Theme.ink;palette.dark:Theme.accent;objectName:"desktopPluginGlobalSwitch";checked:!!root.selected && !!root.selected.enabled;onToggled:root.manager.setEnabled(root.selectedId,checked)}
+                            }
+                            ActionButton {
+                                objectName: "enableWorkspacePlugin"
+                                primary: true
+                                visible: !!root.selected && root.selected.surface === "workspace" && !root.selected.enabled
+                                enabled: !root.manager.busy
+                                Layout.fillWidth: true
+                                text: root.selected ? "启用并打开「" + (root.selected.navLabel || root.selected.name) + "」" : ""
+                                onClicked: {
+                                    const id = root.selectedId
+                                    root.manager.setEnabled(id, true)
+                                    root.manager.openPage(id)
+                                }
                             }
                             Text { font.family: Theme.fontFamily;text:root.selected?"v"+root.selected.version+"  ·  "+(root.selected.author || root.selected.id):"";textFormat:Text.PlainText;color:Theme.muted;font.pixelSize: Theme.font(11, visible)}
                             Text { font.family: Theme.fontFamily;visible:!!root.selected && root.selected.lifecycle==="application";text:I18n.t(root.selected.hasPage?"应用级插件":"应用级后台服务")+" · "+I18n.t(root.selected && root.selected.running?"运行中":root.selected && root.selected.starting?"正在启动":"已停止");color:Theme.muted;font.pixelSize: Theme.font(11, visible)}

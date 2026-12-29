@@ -459,6 +459,24 @@ class DesktopPluginsHotReloadAndProtectionTests(unittest.TestCase):
                   message='Broken manifest did not auto-recover')
         self.assertEqual(self.manager.page['error'], '')
 
+    def test_surface_change_detaches_on_reload_and_upgrade(self):
+        m = self.manager
+        self.import_custom('switch-demo', lifecycle='application', ui='html')
+        m.setEnabled('switch-demo', True)
+        self.assertTrue(m.openPage('switch-demo'))
+        manifest = m.path('switch-demo') / 'manifest.json'
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+        data['surface'] = 'workspace'
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+        self.assertTrue(m.reload_widget('switch-demo', mode='full')['ok'])
+        self.assertFalse(m.page)
+        self.assertTrue(m.openPage('switch-demo'))
+        self.assertEqual(m.page['surface'], 'workspace')
+        self.import_custom('switch-demo', '2.0.0', lifecycle='application', ui='html')
+        self.assertFalse(m.page)
+        self.assertTrue(m.openPage('switch-demo'))
+        self.assertEqual(m.page['surface'], 'pane')
+
     def test_reinstall_and_git_update_preserve_enabled_state(self):
         # Application widget: brand-new install is disabled, then enabled, then ZIP upgrade preserves enabled=True!
         self.import_custom('app-evo', '1.0.0', lifecycle='application', reply_tag='app-v1')
@@ -620,6 +638,7 @@ class DesktopPluginsHotReloadAndProtectionTests(unittest.TestCase):
         self.wait(lambda: not thread.is_alive(), message='HTML bridge HTTP call timed out')
         self.assertTrue(call_box['state']['ok'])
         self.assertEqual(call_box['state']['id'], 'html-demo')
+        self.assertEqual(call_box['state']['userScopeKey'], self.manager.userScopeKey)
         # I5: Built-in dark theme colors and monoFont are populated.
         self.assertEqual(call_box['state']['colors']['bg'], '#191c1b')
         self.assertEqual(call_box['state']['colors']['ink'], '#e7eae5')

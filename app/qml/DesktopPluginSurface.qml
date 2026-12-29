@@ -8,7 +8,8 @@ FocusScope {
     clip: true
     property var manager: backend.desktopPlugins
     property bool live: true
-    readonly property var page: manager.page
+    property string surface: "pane"
+    readonly property var page: (manager.page.surface || "pane") === surface ? manager.page : ({})
     property string loadedUrl: ""
     property int loadedRevision: -1
     property string loadedPageId: ""
