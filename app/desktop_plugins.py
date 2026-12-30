@@ -765,9 +765,9 @@ class DesktopPlugins(QObject):
     def path(self, identifier):
         e=self.entries[identifier]
         return self.b.root/'umeko-plugins'/identifier if e.get('builtin') else self.root/'packages'/identifier/e['version']
-    def application(self,identifier):return self.entries.get(identifier,{}).get('lifecycle','session')=='application'
+    def application(self,identifier):return getattr(self,'entries',{}).get(identifier,{}).get('lifecycle','session')=='application'
     def workspace_application(self, identifier):
-        return self.application(identifier) and self.entries[identifier].get('surface') == 'workspace'
+        return self.application(identifier) and getattr(self,'entries',{}).get(identifier,{}).get('surface') == 'workspace'
 
     def worker_state(self, identifier):
         scope = 'application' if self.application(identifier) else hashlib.sha256(self.storage_key.encode()).hexdigest()
