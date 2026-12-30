@@ -9,6 +9,11 @@ from app.syntax_highlight import (tokenize, eligible, language_name, HighlightSe
 
 
 class SyntaxTests(unittest.TestCase):
+    def test_diff_without_final_newline(self):
+        with patch("app.native_core.highlight", return_value=None):
+            result = tokenize("+first\n-last line", "diff")
+        self.assertEqual(result.lines[1], [(0, 10, "deleted")])
+
     def test_unicode_spans_use_qt_utf16_offsets_and_multiline_state(self):
         text = 'label = "中文𠮷"; count = 42\n"""multiple\nlines"""\n'
         result = tokenize(text, "python")

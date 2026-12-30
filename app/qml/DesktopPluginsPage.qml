@@ -58,7 +58,14 @@ Item {
     Connections {
         target:root.manager
         function onResponse(request,value){settingsSdk.response(request,value)}
-        function onManaged(request,value){settingsSdk.configSaved(request,value)}
+        function onManaged(request, value) {
+            settingsSdk.configSaved(request, value)
+            const imported = value.ok && (value.id === "install" || value.id === "install_directory") && value.result?.manifest?.id
+            if (imported) {
+                search.text = ""
+                root.selectedId = imported
+            }
+        }
     }
     ColumnLayout {
         anchors.fill:parent;spacing:16
@@ -114,6 +121,23 @@ Item {
                                 Text { font.family: Theme.fontFamily;text:root.selected ? I18n.widgetText(root.selected,root.selected.name) : "";textFormat:Text.PlainText;color:Theme.ink;font.pixelSize: Theme.font(20, visible);font.weight:Font.DemiBold;Layout.fillWidth:true;wrapMode:Text.Wrap}
                                 Switch {palette.windowText:Theme.ink;palette.buttonText:Theme.ink;palette.dark:Theme.accent;objectName:"desktopPluginGlobalSwitch";checked:!!root.selected && !!root.selected.enabled;onToggled:root.manager.setEnabled(root.selectedId,checked)}
                             }
+                            ActionButton {
+                                objectName: "enableWorkspacePlugin"
+                                primary: true
+                                visible: !!root.selected && root.selected.surface === "workspace" && !root.selected.enabled
+                                enabled: !root.manager.busy
+                                Layout.fillWidth: true
+                                text: {
+                                    if (!root.selected) return ""
+                                    const label = root.selected.navLabel || root.selected.name
+                                    return backend.language === "en" ? "Enable and open \"" + label + "\"" : "启用并打开「" + label + "」"
+                                }
+                                onClicked: {
+                                    const id = root.selectedId
+                                    root.manager.setEnabled(id, true)
+                                    root.manager.openPage(id)
+                                }
+                            }
                             Text { font.family: Theme.fontFamily;text:root.selected?"v"+root.selected.version+"  ·  "+(root.selected.author || root.selected.id):"";textFormat:Text.PlainText;color:Theme.muted;font.pixelSize: Theme.font(11, visible)}
                             Text { font.family: Theme.fontFamily;visible:!!root.selected && root.selected.lifecycle==="application";text:I18n.t(root.selected.hasPage?"应用级插件":"应用级后台服务")+" · "+I18n.t(root.selected && root.selected.running?"运行中":root.selected && root.selected.starting?"正在启动":"已停止");color:Theme.muted;font.pixelSize: Theme.font(11, visible)}
                             Text { font.family: Theme.fontFamily;text:root.selected?I18n.widgetText(root.selected,root.selected.description || ""):"";textFormat:Text.PlainText;color:Theme.ink;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize: Theme.font(12, visible)}
@@ -122,7 +146,14 @@ Item {
                                 CheckBox {visible:!!root.selected && root.selected.lifecycle!=="application";palette.windowText:Theme.ink;palette.buttonText:Theme.ink;font.pixelSize: Theme.font(12, visible);objectName:"desktopPluginSessionSwitch";text:I18n.t("在当前会话启用");checked:!!root.selected && (root.selectedId === "database" ? !!backend.database.sessionEnabled : !!root.selected.sessionEnabled);enabled:!!root.selected && !!root.selected.enabled && (root.selectedId !== "database" || backend.database.sessionSupported);onToggled:root.selectedId === "database" ? backend.database.setSessionEnabled(checked) : root.manager.setSessionEnabled(root.selectedId,checked)}
                                 Text { font.family: Theme.fontFamily;visible:!!root.selected && root.selected.lifecycle==="application";text:I18n.t("启用后随应用启动，跨聊天常驻");color:Theme.muted;font.pixelSize: Theme.font(12, visible)}
                                 Item {Layout.fillWidth:true}
-                                ActionButton {objectName:"openDesktopPluginPageButton";text:I18n.t("打开页面");glyph:"panel-right";visible:!!root.selected && !!root.selected.hasPage;enabled:!!root.selected && root.selected.enabled && (root.selectedId === "database" ? backend.database.sessionSupported : !!root.selected.sessionEnabled);onClicked:root.manager.openPage(root.selectedId)}
+                                ActionButton {
+                                    objectName: "openDesktopPluginPageButton"
+                                    text: I18n.t("打开页面"); glyph: "panel-right"
+                                    visible: !!root.selected && !!root.selected.hasPage
+                                    enabled: !!root.selected && root.selected.enabled && (root.selected.surface === "workspace"
+                                        || (root.selectedId === "database" ? backend.database.sessionSupported : !!root.selected.sessionEnabled))
+                                    onClicked: root.manager.openPage(root.selectedId)
+                                }
                             }
                             RowLayout {
                                 visible:!!root.selected && !root.selected.builtin

@@ -22,6 +22,7 @@ class Context:
     lifecycle: str = 'session'
     host_capabilities: dict = field(default_factory=dict)
     runtimes: dict = field(default_factory=dict)
+    user_scope_key: str = ''
     _request: threading.local = field(default_factory=threading.local,init=False,repr=False)
     _sessions: object = field(default=None,init=False,repr=False)
     _event_thread_id: int = field(default_factory=threading.get_ident,init=False,repr=False)
@@ -98,6 +99,19 @@ class Context:
         """Synchronous call to the host WorkspaceExecutor (local or remote)."""
         if not isinstance(operation, str) or not operation.startswith('workspace.'):
             raise PluginError('Invalid workspace operation: ' + str(operation))
+        return self._wait_host(operation, arguments, session, timeout)
+
+    def pick_directory(self, title="", initial_path="", timeout=300.0):
+        """Return the host path/cancelled result from a background thread."""
+        if threading.get_ident() == self._event_thread_id:
+            raise PluginError('请在后台线程选择目录，或使用 request_host')
+        return self._wait_host('dialogs.pickDirectory', {'title': title, 'initialPath': initial_path}, None, timeout)
+
+    def pick_folder(self, title="", initial_path=""):
+        """Return a request ID and deliver the selection via host.response."""
+        return self.request_host('dialogs.pickDirectory', {'title': title, 'initialPath': initial_path})
+
+    def _wait_host(self, operation, arguments, session, timeout):
         event = threading.Event()
         box = {}
         def register(req_id):
@@ -253,6 +267,8 @@ class Context:
         if operation in ('workflows.start', 'workflows.status'):
             if self.lifecycle != 'application':raise PluginError('Workflows require application lifecycle')
             self.require('workflows.run')
+            target={}
+        elif operation == 'dialogs.pickDirectory':
             target={}
         elif operation in OPERATIONS:
             if self.lifecycle!='application':raise PluginError('Session service requires application lifecycle')

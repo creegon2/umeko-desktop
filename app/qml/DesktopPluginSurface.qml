@@ -8,7 +8,8 @@ FocusScope {
     clip: true
     property var manager: backend.desktopPlugins
     property bool live: true
-    readonly property var page: manager.page
+    property string surface: "pane"
+    readonly property var page: (manager.page.surface || "pane") === surface ? manager.page : ({})
     property string loadedUrl: ""
     property int loadedRevision: -1
     property string loadedPageId: ""
@@ -39,6 +40,7 @@ FocusScope {
     QtObject {
         id: bridge
         readonly property var session: root.manager.session
+        readonly property string userScopeKey: root.manager.userScopeKey
         readonly property var config: root.page.config || ({})
         readonly property var colors: ({
             bg: Theme.bg, surface: Theme.surface, sidebar: Theme.sidebar, userBubble: Theme.userBubble,

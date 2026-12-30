@@ -394,6 +394,95 @@ try:
     assert find('desktopPluginQuickList').property('count')==0
     click('desktopPluginSettingsButton')
     wait(lambda:find('desktopPluginsPage').isVisible(),'Empty menu lost the settings entry')
+    assert backend.saveDesktopSettings('{"workbenchEnabled":true,"coworkEnabled":true}')
+    import zipfile
+    archive = base / 'workspace.zip'
+    with zipfile.ZipFile(archive, 'w') as package:
+        package.writestr('manifest.json', json.dumps(dict(
+            kind='umeko-plugin', apiVersion=1, id='desk', name='Demo', version='1.0.0',
+            lifecycle='application', surface='workspace', navLabel='工作台', summary='示例',
+            page='Page.qml', entrypoint='plugin.py:create_plugin', agent={'document':'README.md'})))
+        package.writestr('README.md', 'Demo')
+        package.writestr('config.json', '{}')
+        package.writestr('config.schema.json', '{"type":"object","properties":{}}')
+        package.writestr('plugin.py', 'from umeko_plugin_sdk import Plugin as create_plugin')
+        package.writestr('Page.qml', 'import QtQuick\nItem { required property var sdk; objectName: "deskPage" }')
+    manager.importZip(QUrl.fromLocalFile(str(archive)).toString())
+    wait(lambda: not manager.busy, 'workspace import')
+    assert find('desktopPluginsPage').property('selectedId') == 'desk', manager.status
+    assert find('enableWorkspacePlugin').property('text') == '启用并打开「工作台」'
+    saved = window.property('sidebarCollapsed')
+    previous_policy = backend._view.workbench
+    backend._view.workbench = {'widgets': []}
+    click('enableWorkspacePlugin')
+    wait(lambda: find('deskPage') and find('deskPage').isVisible(), 'workspace page')
+    def check_workspace_header(collapsed):
+        wait(lambda: window.property('sidebarLayoutCollapsed') == collapsed
+             and not find('sidebarWidthMotion').property('moving'), 'workspace sidebar settled')
+        assert (find('sidebar').width() < 1) == collapsed
+        assert window.property('sidebarCollapsed') == backend.sidebarCollapsed == saved
+        toggle, back, title = map(find, ('toggleSidebarButton', 'exitWorkspacePluginButton', 'headerTitleRow'))
+        assert back.isVisible() and back.property('text') == '返回 Umeko'
+        assert toggle.x() + toggle.width() <= back.x()
+        assert back.x() + back.width() <= title.x()
+    check_workspace_header(True)
+    click('toggleSidebarButton')
+    check_workspace_header(False)
+    rail = find('workspacePluginRail')
+    below = find('openCoworkButton') if find('openCoworkButton').isVisible() else find('settingsButton')
+    assert abs(rail.y() + rail.height() + 4 - below.y()) < 1
+    assert window.property('page') == 'pluginWorkspace'
+    assert find('workspacePageTitle').property('text') == '工作台'
+    assert not find('chatPage').isVisible() and not find('webPane').isVisible()
+    QMetaObject.invokeMethod(find('webPane'), 'dismiss')
+    assert manager.page['id'] == 'desk' and not find('desktopPluginSurfaceLoader').property('active')
+    click('exitWorkspacePluginButton')
+    wait(lambda: window.property('page') == 'chat' and not manager.page, 'workspace back')
+    assert not find('exitWorkspacePluginButton').isVisible()
+    assert window.property('sidebarLayoutCollapsed') == backend.sidebarCollapsed == saved
+    click('workspacePlugin_desk')
+    check_workspace_header(True)
+    backend._view.workbench = previous_policy
+    QTest.keyClick(window, Qt.Key_Escape)
+    wait(lambda: window.property('page') == 'chat' and not manager.page, 'workspace escape')
+    def click_sidebar(name):
+        if window.property('sidebarLayoutCollapsed'):
+            click('toggleSidebarButton')
+        wait(lambda: (item := find(name)) and item.isVisible() and item.isEnabled(), 'sidebar ready: ' + name)
+        click(name)
+
+    click_sidebar('workspacePlugin_desk')
+    assert window.property('page') == 'pluginWorkspace'
+    worker = manager.workers['desk']
+    manager.setSessionEnabled('web-browser', True)
+    for button, page in [('openWorkbenchButton', 'workbench'), ('settingsButton', 'settings'),
+                         ('openCoworkButton', 'chat'), ('web-browser', 'chat'),
+                         ('workspacePlugin_desk', 'chat')]:
+        assert find('workspacePlugin_desk').property('current')
+        if button == 'web-browser':
+            assert manager.openPage(button)
+        else:
+            click_sidebar(button)
+        wait(lambda: window.property('page') == page and not find('workspaceSurfaceLoader').property('active'),
+             'workspace exit to ' + button)
+        assert not find('workspacePlugin_desk').property('current')
+        assert bool(backend.cowork.active) == (button == 'openCoworkButton')
+        assert bool(find('webPane').property('opened')) == (button == 'web-browser')
+        if button == 'web-browser':
+            assert find('webPane').property('mode') == 'web'
+        else:
+            assert not manager.page
+        click_sidebar('workspacePlugin_desk')
+        wait(lambda: find('deskPage') and find('deskPage').isVisible(), 'workspace return from ' + button)
+        assert manager.workers['desk'] is worker
+        assert not backend.cowork.active and not find('chatPage').isVisible()
+        assert not find('webPane').isVisible() and not find('desktopPluginSurfaceLoader').property('active')
+    manager.setEnabled('desk', False)
+    assert window.property('page') == 'chat' and not rail.isVisible()
+    manager.setEnabled('desk', True)
+    assert manager.openPage('desk')
+    assert manager.uninstall('desk')
+    assert window.property('page') == 'chat' and not rail.isVisible()
     assert not warnings,warnings
     print('DESKTOP_PLUGINS_UI_OK: Agent subpage, chat-boundary launcher, toggle, file attach/copy/rename/delete, branch picker/create, exact section collapse, Git context actions and explorer selection, session cleanup',flush=True)
 finally:

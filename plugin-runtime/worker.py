@@ -65,6 +65,7 @@ def main():
                 state=Path(args['stateDir']);state.mkdir(parents=True,exist_ok=True)
                 context=Context(folder,state,config,session,m.get('permissions',[]),m.get('executables',{}),
                     lambda event:emit({'type':'event',**event}),lifecycle=m.get('lifecycle','session'),
+                    user_scope_key=args.get('userScopeKey', ''),
                     host_capabilities=copy.deepcopy(args.get('hostCapabilities',{})),
                     runtimes=copy.deepcopy(args.get('runtimes',{})))
                 vendor=folder/'vendor'

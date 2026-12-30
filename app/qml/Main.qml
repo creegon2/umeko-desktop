@@ -379,7 +379,9 @@ ApplicationWindow {
     // Settings has its own navigation. Temporary toggles here must not change
     // the saved chat layout or reset the session list's scroll position.
     property bool settingsSidebarExpanded: false
+    property bool workspaceSidebarExpanded: false
     readonly property bool sidebarLayoutCollapsed: page === "settings" ? !settingsSidebarExpanded
+        : page === "pluginWorkspace" ? !workspaceSidebarExpanded
         : !searchVisible && (sidebarCollapsed || previewSidebarCollapsed)
     readonly property real webMaximumWidth: Math.max(webMinimumWidth, mainArea.width - chatMinimumWidth)
     function showChatWidthLimitHint() {
@@ -413,6 +415,10 @@ ApplicationWindow {
         sidebarCollapseHintPending = false; sidebarToggle.stopCollapseHint()
         if (page === "settings") {
             settingsSidebarExpanded = !settingsSidebarExpanded
+            return
+        }
+        if (page === "pluginWorkspace") {
+            workspaceSidebarExpanded = !workspaceSidebarExpanded
             return
         }
         sidebarCollapsed = !sidebarCollapsed; saveSidebarLayout()
@@ -708,6 +714,8 @@ ApplicationWindow {
         }
     }
     onPageChanged: {
+        if (page !== "pluginWorkspace") backend.desktopPlugins.closeWorkspace()
+        else workspaceSidebarExpanded = false
         settingsLoader.pendingAction = null
         if (page !== "settings") backend.cancelVisionSetup()
         if (videoViewer.visible) videoViewer.close()
@@ -772,7 +780,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: chatSelection.activeFocus; onActivated: chatSelection.selectAll() }
     Shortcut {
         sequence: "Escape"
-        enabled: !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && !sidebarMenus.renameOpen && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
+        enabled: !pluginFolderDialog.visible && !coworkLauncher.visible && !window.wallpaperDialogVisible && !composer.slashVisible && !workspacePicker.visible && !sidebarMenus.renameOpen && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined && backend.desktopPlugins.hostServices.pendingApproval.id === undefined && !window.mediaOverlayActive
         onActivated: {
             if (window.draggingProjectId) window.endProjectDrag()
             else if (window.draggedSession) window.cancelSessionDrag()
@@ -780,7 +788,7 @@ ApplicationWindow {
             else if (window.searchVisible) window.closeConversationSearch(false)
             else if (workbenchReview.active) workbenchReview.item.close()
             else if (window.page === "workbench") workbenchLoader.item.back()
-            else if (window.page === "settings") window.page = "chat"
+            else if (window.page === "settings" || window.page === "pluginWorkspace") window.page = "chat"
             else if (composer.contextMenu.menuOpen) composer.contextMenu.back()
             else if (modelPopup.visible) modelPopup.close()
             else if (chatSelection.selectionFocused && chatSelection.hasSelection) chatSelection.clear()
@@ -909,6 +917,24 @@ ApplicationWindow {
         onSessionChosen: row => window.selectSidebar(row)
         onClosed: if (!window.sidebarSwitching) Qt.callLater(window.focusWorkArea)
     }
+    FolderDialog {
+        id: pluginFolderDialog
+        property string requestId: ""
+        onAccepted: backend.desktopPlugins.hostServices.resolveDirectoryDialog(requestId, selectedFolder.toString(), false)
+        onRejected: backend.desktopPlugins.hostServices.resolveDirectoryDialog(requestId, "", true)
+    }
+    Connections {
+        target: backend.desktopPlugins.hostServices
+        function onDirectoryDialogRequested(requestId, title, initialPath) {
+            pluginFolderDialog.requestId = requestId
+            pluginFolderDialog.title = title || I18n.t("选择目录")
+            pluginFolderDialog.currentFolder = target.directoryUrl(initialPath)
+            pluginFolderDialog.open()
+        }
+        function onDirectoryDialogClosed(requestId) {
+            if (pluginFolderDialog.requestId === requestId) pluginFolderDialog.close()
+        }
+    }
     FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString()) }
     WorkspacePicker {
         id: workspacePicker
@@ -1013,15 +1039,30 @@ ApplicationWindow {
             onClicked: window.toggleSidebar()
         }
 
+        ActionButton {
+            id: exitWorkspacePluginButton
+            objectName: "exitWorkspacePluginButton"
+            visible: window.page === "pluginWorkspace"
+            x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 12)
+            anchors.verticalCenter: parent.verticalCenter
+            height: Theme.control(28)
+            glyph: "arrow-left"; quiet: true
+            text: backend.language === "en" ? "Back to Umeko" : "返回 Umeko"
+            onClicked: window.page = "chat"
+        }
         Row {
             id: headerTitleRow
-            x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 16)
+            objectName: "headerTitleRow"
+            x: exitWorkspacePluginButton.visible
+                ? exitWorkspacePluginButton.x + exitWorkspacePluginButton.width + 10
+                : Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 16)
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
             Text {
                 id: headerSectionTitle
                 font.family: Theme.fontFamily
-                text: window.page === "workbench" ? (backend.language === "en" ? "Workbenches" : "工作台") :
+                text: window.page === "pluginWorkspace" ? I18n.t("工作空间") :
+                      window.page === "workbench" ? (backend.language === "en" ? "Workbenches" : "工作台") :
                       window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
                 color: coworkHeaderOverview.containsMouse && coworkHeaderOverview.enabled ? Theme.ink : Theme.muted
                 font.pixelSize: Theme.font(11, visible)
@@ -1069,6 +1110,8 @@ ApplicationWindow {
                 font.family: Theme.fontFamily
                 textFormat: Text.PlainText
                 text: {
+                    if (window.page === "pluginWorkspace")
+                        return backend.desktopPlugins.page.navLabel || backend.desktopPlugins.page.name || ""
                     if (window.groupPageOpen)
                         return (backend.language === "en" ? "Group chat" : "群聊")
                             + "(" + (workspaceGroupLoader.item?.members.length || 0) + ")"
@@ -1182,7 +1225,16 @@ ApplicationWindow {
     }
     Connections {
         target: backend.desktopPlugins
+        function onDismissed() {
+            if (window.page === "pluginWorkspace" && backend.desktopPlugins.page.surface !== "workspace")
+                window.page = "chat"
+        }
         function onRequested() {
+            if (backend.desktopPlugins.page.surface === "workspace") {
+                window.page = "pluginWorkspace"
+                if (backend.cowork.active) backend.cowork.leave()
+                return
+            }
             if (window.page === "settings" && window.settingsTab === 9 && backend.desktopPlugins.page.id === "im-bot") return
             window.page = "chat"; webPane.showPlugin()
         }
@@ -2145,7 +2197,7 @@ ApplicationWindow {
             }
             Item {
                 id: apiStatus; objectName: "apiProxySidebarStatus"; visible: backend.serverRunning
-                x: 26; anchors.bottom: workbenchButton.visible ? workbenchButton.top : coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: visible ? 9 : 0; width: parent.width - 52; height: visible ? 29 : 0
+                x: 26; anchors.bottom: workbenchButton.visible ? workbenchButton.top : workspacePluginRail.visible ? workspacePluginRail.top : coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: visible ? 9 : 0; width: parent.width - 52; height: visible ? 29 : 0
                 Rectangle { x: 1; y: 10; width: 6; height: 6; radius: 3; color: "#72a783" }
                 Text { font.family: Theme.fontFamily; x: 17; y: 5; width: Math.max(0, apiPort.x - x - 8); elide: Text.ElideRight; text: I18n.t("API 代理运行中"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
                 Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + UiSettings.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
@@ -2153,7 +2205,7 @@ ApplicationWindow {
             }
             ActionButton {
                 id: workbenchButton; objectName: "openWorkbenchButton"
-                x: settingsButton.x; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 4
+                x: settingsButton.x; anchors.bottom: workspacePluginRail.visible ? workspacePluginRail.top : coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 4
                 width: settingsButton.width; height: Math.max(Theme.control(40), workbenchLabel.implicitHeight + 12); quiet: true
                 visible: backend.desktopSettings.workbenchEnabled === true
                 text: backend.language === "en" ? "Workbenches" : "工作台"
@@ -2178,6 +2230,57 @@ ApplicationWindow {
                         id: workbenchLabel
                         anchors.left: workbenchGlyph.right; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter
                         text: workbenchButton.text; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
+                    }
+                }
+            }
+            Column {
+                id: workspacePluginRail
+                objectName: "workspacePluginRail"
+                x: settingsButton.x
+                width: settingsButton.width
+                spacing: 4
+                visible: workspaceItems.count > 0
+                anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top
+                anchors.bottomMargin: 4
+                Repeater {
+                    id: workspaceItems
+                    model: backend.desktopPlugins.workspacePlugins
+                    delegate: ActionButton {
+                        id: workspaceButton
+                        required property var modelData
+                        objectName: "workspacePlugin_" + modelData.id
+                        readonly property bool current: window.page === "pluginWorkspace" && backend.desktopPlugins.page.id === modelData.id
+                        width: settingsButton.width
+                        height: Theme.control(40)
+                        quiet: true
+                        text: modelData.navLabel || modelData.name
+                        hint: text
+                        Accessible.name: text
+                        onClicked: {
+                            if (current) window.page = "chat"
+                            else backend.desktopPlugins.openPage(modelData.id)
+                        }
+                        background: Rectangle {
+                            radius: 8
+                            color: workspaceButton.current ? Theme.accentBg : workspaceButton.interactionHovered ? Theme.hover : "transparent"
+                        }
+                        contentItem: Item {
+                            WidgetIcon {
+                                id: workspaceGlyph
+                                plugin: workspaceButton.modelData
+                                anchors.left: parent.left; anchors.leftMargin: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: workspaceButton.current || workspaceButton.interactionHovered ? Theme.accent : Theme.iconMuted
+                                width: Theme.icon(18); height: width
+                            }
+                            Text {
+                                anchors.left: workspaceGlyph.right; anchors.leftMargin: 8
+                                anchors.right: parent.right; anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: workspaceButton.text; textFormat: Text.PlainText; elide: Text.ElideRight
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
+                            }
+                        }
                     }
                 }
             }
@@ -2265,6 +2368,7 @@ ApplicationWindow {
                 sidebarWidthMotion.snapTo(Qt.rect(0, 0, releasedWidth + 1, 1))
                 window.sidebarCollapseHintPending = true
                 if (window.page === "settings") window.settingsSidebarExpanded = false
+                else if (window.page === "pluginWorkspace") window.workspaceSidebarExpanded = false
                 else window.sidebarCollapsed = true
                 sidebarGesture.end()
                 if (releasedWidth >= 0.5) sidebarWidthMotion.moving = true
@@ -2300,6 +2404,23 @@ ApplicationWindow {
         TapHandler { acceptedButtons: Qt.LeftButton; onPressedChanged: if (pressed && window.searchVisible) window.closeConversationSearch(false) }
         anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom
 
+        Loader {
+            objectName: "workspaceSurfaceLoader"
+            anchors.fill: parent
+            active: window.page === "pluginWorkspace" && backend.desktopPlugins.page.surface === "workspace"
+            visible: active
+            sourceComponent: DesktopPluginSurface {
+                surface: "workspace"
+                live: visible && width > 0 && height > 0 && !window.paneResizing && !window.resizeLayoutHold
+                    && window.page === "pluginWorkspace" && window.visible && window.visibility !== Window.Minimized
+                    && !window.mediaOverlayActive && !backend.desktopPlugins.hostServices.pendingApproval.id
+                    && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined
+                    && !workspacePicker.visible && !coworkLauncher.visible && !coworkSessionLoader.item?.visible
+                    && !coworkEditorLoader.item?.visible && !skinCatalogDialogLoader.item?.visible
+                    && !window.localCapabilitiesVisible && !requestInspector.visible && !sidebarMenus.modalOpen
+                    && !pluginFolderDialog.visible && !workbenchReview.active && !window.wallpaperDialogVisible
+            }
+        }
         Loader {
             id: workbenchLoader
             anchors.fill: parent
@@ -2871,6 +2992,7 @@ ApplicationWindow {
 
         WebPane {
             id: webPane
+            onBrowserOpening: if (window.page === "pluginWorkspace") window.page = "chat"
             onSideConfigureProvider: window.settings(0)
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
             visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5

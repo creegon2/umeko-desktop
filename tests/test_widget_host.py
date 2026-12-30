@@ -50,6 +50,7 @@ class Manager(QObject):
     def enabled(self, identifier): return True
     def session_enabled(self, identifier): return True
     def application(self, identifier): return True
+    def workspace_application(self, identifier): return False
     def send(self, identifier, value): self.frames.append((identifier, value))
 
     def execute(self, request, *args, **kwargs):
@@ -73,6 +74,57 @@ class WidgetHostTests(unittest.TestCase):
             'arguments': args or {}, 'session': session or dict(self.manager._session)})
         self.app.processEvents()
         return identifier
+
+    def test_directory_url_local_directories_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for path in (None, 42, '', '   ', 'relative', folder + '\0', __file__,
+                         str(Path(folder) / 'missing'), r'\\attacker\share', '//attacker/share',
+                         r'\\?\UNC\server\share'):
+                with self.subTest(path=path):
+                    self.assertTrue(self.host.directoryUrl(path).isEmpty())
+            self.assertEqual(Path(self.host.directoryUrl(folder).toLocalFile()), Path(folder))
+
+    def test_directory_dialog(self):
+        m, host = self.manager, self.host
+        op = 'dialogs.pickDirectory'
+        m._page = 'a'
+        self.assertEqual(host.capabilities['operations'][op]['permission'], 'workspace.read')
+        self.assertIn('workspace.read', m.replies[self.request(op)]['error'])
+        m.entries['a']['permissions'].append('workspace.read')
+        self.assertFalse(m.replies[self.request(op)]['ok'])
+        seen = []
+        host.directoryDialogRequested.connect(lambda *args: seen.append(args))
+        first = self.request(op, {'title': '选\r\n择\0\t' + 'x'*150, 'initialPath': 'test'}, session={'token': 'old'})
+        self.assertEqual(seen, [(first, '选择' + 'x'*118, 'test')])
+        self.assertEqual(m.replies[self.request(op)]['error'], '已有目录选择窗口打开')
+        host.resolveDirectoryDialog(first, Path.cwd().as_uri(), False)
+        self.assertEqual(m.replies[first]['result'], {'path': str(Path.cwd()), 'cancelled': False})
+        second = self.request(op)
+        host.resolveDirectoryDialog(second, '', True)
+        self.assertEqual(m.replies[second]['result'], {'path': '', 'cancelled': True})
+        third = self.request(op)
+        host.stop('a')
+        self.assertFalse(m.replies[third]['ok'])
+        m._page = ''
+        self.assertFalse(m.replies[self.request(op)]['ok'])
+        self.assertEqual(m._session['workspace'], '/fixture')
+
+    def test_directory_sdk(self):
+        from concurrent.futures import ThreadPoolExecutor
+        requests = []
+        def emit(frame):
+            args = frame['arguments']
+            requests.append(args)
+            context._deliver_sync_response({'requestId': args['id'], 'ok': True, 'result': {'cancelled': True}})
+        context = Context(Path('.'), Path('.'), {}, {}, ['workspace.read'], emit=emit,
+                          host_capabilities=self.host.capabilities)
+        self.assertEqual(context.request_host('dialogs.pickDirectory'), requests[0]['id'])
+        self.assertEqual(requests[0]['session'], {})
+        self.assertEqual(context.pick_folder('Select', 'start'), requests[1]['id'])
+        self.assertEqual(requests[1]['arguments'], {'title': 'Select', 'initialPath': 'start'})
+        with ThreadPoolExecutor(1) as pool:
+            self.assertTrue(pool.submit(context.pick_directory, timeout=1).result()['cancelled'])
+        self.assertFalse(context._sync_waiters)
 
     def test_hook_queries_derive_owner_and_allow_no_mutations(self):
         self.manager.b.user_hooks = SimpleNamespace(widget_view=lambda owner, operation: {"owner": owner})

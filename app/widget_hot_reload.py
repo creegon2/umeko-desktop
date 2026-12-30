@@ -911,6 +911,7 @@ class WidgetWebServer(QObject):
                     'ok': True,
                     'id': widget_id,
                     'session': self.m.session,
+                    'userScopeKey': self.m.userScopeKey,
                     'config': page.get('config', {}),
                     'language': getattr(self.m.b, 'language', 'zh'),
                     'uiRevision': page.get('uiRevision', 0),
